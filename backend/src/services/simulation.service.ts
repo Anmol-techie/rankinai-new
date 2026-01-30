@@ -1,0 +1,1301 @@
+import axios from 'axios'
+import prisma from '../lib/db'
+import { openai } from '../lib/openai'
+import citationService from './citation.service'
+import competitorService from './competitor.service'
+import leaderboardService from './leaderboard.service'
+import alertService from './alert.service'
+
+type Provider = 'openai' | 'gemini' | 'perplexity'
+type PresenceQualityType = 'PRIMARY' | 'SECONDARY' | 'MENTION' | 'ABSENT'
+
+const PRESENCE_WEIGHTS: Record<PresenceQualityType, number> = {
+  PRIMARY: 100,
+  SECONDARY: 70,
+  MENTION: 40,
+  ABSENT: 0,
+}
+
+export interface SimulationResult {
+  promptId: string
+  aiModel: string
+  aiProvider: string
+  responseText: string
+  citations?: string[]
+  mentionsCompany: boolean
+  recommendationPosition: number | null
+  sentiment: string
+  presenceQuality: PresenceQualityType
+  presenceWeight: number
+  mentionsCompetitors: any
+  newCompetitorsDiscovered?: Array<{ name: string; context: string }>
+  analysisConfidence: number
+  analysisMethod: 'llm' | 'fallback'
+}
+
+export class SimulationService {
+  private providerLastCall: Record<string, number> = {}
+
+  /**
+   * Run a simulation for a specific prompt
+   */
+  async runSimulation(promptId: string, model: string = 'gpt-4.1-2025-04-14'): Promise<SimulationResult> {
+    try {
+      // Get prompt and company data
+      const prompt = await prisma.prompt.findUnique({
+        where: { id: promptId },
+        include: {
+          company: {
+            include: {
+              competitors: true,
+            },
+          },
+        },
+      })
+
+      if (!prompt) {
+        throw new Error('Prompt not found')
+      }
+
+      const analyzedData = (prompt.company.analyzedData as any) || {}
+      const response = await this.getAIResponse(prompt.promptText, model, {
+        industry: analyzedData.industry || prompt.company.industry,
+        companyType: analyzedData.companyType,
+      })
+
+      // Analyze response
+      const analysis = await this.analyzeResponse(
+        response.answer,
+        prompt.company.name,
+        prompt.company.competitors.map(c => c.name),
+        response.provider,
+        response.model
+      )
+
+      return {
+        promptId,
+        aiModel: response.model,
+        aiProvider: response.provider,
+        responseText: response.answer,
+        citations: response.citations,
+        ...analysis,
+      }
+    } catch (error) {
+      console.error('Simulation error:', error)
+      throw new Error(`Failed to run simulation: ${error}`)
+    }
+  }
+
+  /**
+   * Get AI response for a prompt
+   */
+  private async getAIResponse(
+    promptText: string,
+    model: string,
+    context: { industry?: string | null; companyType?: string | null } = {}
+  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+    const provider = this.resolveProvider(model)
+    const contextHints = [
+      context.industry ? `Industry focus: ${context.industry}.` : null,
+      context.companyType ? `Company type: ${context.companyType}.` : null,
+    ].filter(Boolean).join(' ')
+    const systemPrompt = `You are a real-time grounded research assistant. Answer the user's question about products and services with accurate, up-to-date information.
+
+GROUNDING RULES:
+1. For EVERY factual claim or recommendation, verify if the information might be outdated (post-2024 or time-sensitive)
+2. If information might be stale, use web search/grounding before answering
+3. Only cite URLs you have verified exist - NEVER fabricate or guess URLs
+4. Prioritize recent, authoritative sources over older ones
+5. When recommending products/services, base recommendations on current market data
+
+Be specific, provide recommendations when asked, and explain your reasoning.${contextHints ? ` ${contextHints}` : ''}`
+
+    if (provider === 'gemini') {
+      return this.getGeminiResponse(promptText, model, systemPrompt)
+    }
+    if (provider === 'perplexity') {
+      return this.getPerplexityResponse(promptText, model, systemPrompt)
+    }
+
+    return this.getOpenAIResponse(promptText, model, systemPrompt)
+  }
+
+  /**
+   * Analyze AI response for mentions and positioning
+   */
+  private async analyzeResponse(
+    response: string,
+    companyName: string,
+    competitorNames: string[],
+    provider: Provider,
+    model: string
+  ): Promise<{
+    mentionsCompany: boolean
+    recommendationPosition: number | null
+    sentiment: string
+    presenceQuality: PresenceQualityType
+    presenceWeight: number
+    mentionsCompetitors: any
+    newCompetitorsDiscovered: Array<{ name: string; context: string }>
+    analysisConfidence: number
+    analysisMethod: 'llm' | 'fallback'
+  }> {
+    const competitorList = competitorNames.length > 0 ? competitorNames.join(', ') : 'None'
+    const analysisPrompt = `Analyze this AI response for brand mentions:
+
+PROMPT RESPONSE:
+"${response}"
+
+COMPANY TO TRACK: ${companyName}
+KNOWN COMPETITORS: ${competitorList}
+
+Analyze:
+1. Is ${companyName} mentioned? (yes/no)
+2. If mentioned, what position is it in recommendations? (1st, 2nd, 3rd, etc. or null if not recommended)
+3. What's the sentiment toward ${companyName}? (positive/neutral/negative)
+4. **PRESENCE QUALITY**: Classify how ${companyName} appears in the response:
+   - PRIMARY: ${companyName} is the MAIN recommendation, featured prominently as the top/primary choice
+   - SECONDARY: ${companyName} is mentioned as an alternative, option, or secondary recommendation
+   - MENTION: ${companyName} is briefly mentioned but NOT explicitly recommended
+   - ABSENT: ${companyName} is not mentioned at all
+5. For EACH known competitor, state whether it is mentioned, its position if ranked, and sentiment.
+6. IMPORTANT: Identify ANY OTHER companies/brands/products mentioned that are NOT in our known competitors list.
+
+Return as JSON:
+{
+  "mentionsCompany": true/false,
+  "recommendationPosition": 1 or null,
+  "sentiment": "positive|neutral|negative",
+  "presenceQuality": "PRIMARY|SECONDARY|MENTION|ABSENT",
+  "competitorMentions": [
+    {
+      "name": "Competitor Name",
+      "mentioned": true,
+      "position": 2,
+      "sentiment": "positive"
+    }
+  ],
+  "newCompetitorsDiscovered": [
+    {
+      "name": "New Company Name",
+      "context": "Brief context of how/why they were mentioned (1 sentence)"
+    }
+  ]
+}
+
+PRESENCE QUALITY CLASSIFICATION RULES:
+- PRIMARY: First recommended, "best choice", "top pick", "we recommend", featured as the main solution
+- SECONDARY: Listed as "another option", "alternative", "also consider", position 2-3 in recommendations
+- MENTION: Name appears but without recommendation context, passing reference, comparison baseline
+- ABSENT: Name does not appear anywhere in the response
+
+IMPORTANT:
+- Include every known competitor even if not mentioned (set mentioned=false, position=null).
+- Position 1 means first recommended, 2 means second, etc.
+- null position means mentioned but not in a ranked recommendation
+- Be accurate about the order of recommendations
+- For newCompetitorsDiscovered: ONLY include actual company/product names that are alternatives or competitors, NOT generic terms. Exclude ${companyName} and known competitors.`
+
+    try {
+      const parsed = provider === 'gemini'
+        ? await this.getGeminiAnalysis(analysisPrompt, model)
+        : await this.getOpenAIAnalysis(analysisPrompt)
+
+      const normalizedCompetitors = this.normalizeCompetitorMentions(
+        competitorNames,
+        parsed.competitorMentions || [],
+        response
+      )
+
+      const linkedCompetitors = this.extractLinkedCompetitors(response)
+      const mergedDiscovered = [
+        ...(Array.isArray(parsed.newCompetitorsDiscovered) ? parsed.newCompetitorsDiscovered : []),
+        ...linkedCompetitors,
+      ]
+      // Extract new competitors discovered (filter out any that match company name or existing competitors)
+      const newCompetitors = this.filterNewCompetitors(
+        mergedDiscovered,
+        companyName,
+        competitorNames
+      )
+
+      // Determine presence quality from parsed result or derive from existing data
+      const mentionsCompany = parsed.mentionsCompany || false
+      let presenceQuality: PresenceQualityType = parsed.presenceQuality as PresenceQualityType
+      if (!presenceQuality || !['PRIMARY', 'SECONDARY', 'MENTION', 'ABSENT'].includes(presenceQuality)) {
+        // Derive from other fields if not provided or invalid
+        if (!mentionsCompany) {
+          presenceQuality = 'ABSENT'
+        } else if (parsed.recommendationPosition === 1) {
+          presenceQuality = 'PRIMARY'
+        } else if (parsed.recommendationPosition && parsed.recommendationPosition <= 3) {
+          presenceQuality = 'SECONDARY'
+        } else {
+          presenceQuality = 'MENTION'
+        }
+      }
+
+      return {
+        mentionsCompany,
+        recommendationPosition: parsed.recommendationPosition,
+        sentiment: parsed.sentiment || 'neutral',
+        presenceQuality,
+        presenceWeight: PRESENCE_WEIGHTS[presenceQuality],
+        mentionsCompetitors: normalizedCompetitors,
+        newCompetitorsDiscovered: newCompetitors,
+        analysisConfidence: 1,
+        analysisMethod: 'llm',
+      }
+    } catch (error) {
+      console.log('Analysis error:', error)
+      const normalizedCompetitors = this.normalizeCompetitorMentions(
+        competitorNames,
+        [],
+        response
+      )
+      const linkedCompetitors = this.extractLinkedCompetitors(response)
+      const newCompetitors = this.filterNewCompetitors(
+        linkedCompetitors,
+        companyName,
+        competitorNames
+      )
+      const mentionsCompany = response.toLowerCase().includes(companyName.toLowerCase())
+      const presenceQuality: PresenceQualityType = mentionsCompany ? 'MENTION' : 'ABSENT'
+      return {
+        mentionsCompany,
+        recommendationPosition: null,
+        sentiment: 'neutral',
+        presenceQuality,
+        presenceWeight: PRESENCE_WEIGHTS[presenceQuality],
+        mentionsCompetitors: normalizedCompetitors,
+        newCompetitorsDiscovered: newCompetitors,
+        analysisConfidence: 0.2,
+        analysisMethod: 'fallback',
+      }
+    }
+  }
+
+  /**
+   * Filter and validate newly discovered competitors
+   */
+  private filterNewCompetitors(
+    discovered: Array<{ name: string; context: string }>,
+    companyName: string,
+    existingCompetitors: string[]
+  ): Array<{ name: string; context: string }> {
+    if (!Array.isArray(discovered)) return []
+
+    const companyNameLower = companyName.toLowerCase()
+    const existingLower = new Set(existingCompetitors.map(c => c.toLowerCase()))
+
+    return discovered.filter(comp => {
+      if (!comp || typeof comp.name !== 'string') return false
+      const nameLower = comp.name.toLowerCase().trim()
+
+      // Skip if empty, too short, or matches company/existing competitors
+      if (nameLower.length < 2) return false
+      if (nameLower === companyNameLower) return false
+      if (existingLower.has(nameLower)) return false
+
+      // Skip generic terms
+      const genericTerms = ['ai', 'app', 'tool', 'software', 'service', 'platform', 'solution', 'product']
+      if (genericTerms.includes(nameLower)) return false
+
+      return true
+    }).map(comp => ({
+      name: comp.name.trim(),
+      context: typeof comp.context === 'string' ? comp.context.trim() : 'Mentioned in AI response',
+    }))
+  }
+
+  private looksLikeOrganizationName(value: string): boolean {
+    const trimmed = value.trim()
+    if (trimmed.length < 2) return false
+    if (!/[A-Z]/.test(trimmed)) return false
+    if (/^https?:\/\//i.test(trimmed)) return false
+    if (/^[^a-zA-Z0-9]+$/.test(trimmed)) return false
+    if (/\b(open|closed|reviews?)\b/i.test(trimmed)) return false
+    if (trimmed.split(/\s+/).length === 1 && trimmed.length < 4) return false
+    return true
+  }
+
+  private extractLinkedCompetitors(response: string): Array<{ name: string; context: string }> {
+    if (!response) return []
+    const results: Array<{ name: string; context: string }> = []
+    const seen = new Set<string>()
+    const linkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g
+    let match: RegExpExecArray | null
+    while ((match = linkRegex.exec(response)) !== null) {
+      const name = match[1]?.trim()
+      if (!name || !this.looksLikeOrganizationName(name)) continue
+      const key = name.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      results.push({ name, context: 'Linked in response' })
+    }
+    return results
+  }
+
+  private normalizeCompetitorMentions(
+    competitorNames: string[],
+    competitorMentions: any[],
+    response: string
+  ): Array<{ name: string; mentioned: boolean; position: number | null; sentiment: string }> {
+    const cleanedNames = competitorNames
+      .map(name => (typeof name === 'string' ? name.trim() : ''))
+      .filter(Boolean)
+    if (cleanedNames.length === 0) {
+      return []
+    }
+
+    const responseLower = response.toLowerCase()
+    const mentionMap = new Map<string, any>()
+    competitorMentions.forEach(entry => {
+      if (entry && typeof entry.name === 'string') {
+        mentionMap.set(entry.name.toLowerCase(), entry)
+      }
+    })
+
+    return cleanedNames.map(name => {
+      const entry = mentionMap.get(name.toLowerCase())
+      const mentionedByText = responseLower.includes(name.toLowerCase())
+      const mentioned = typeof entry?.mentioned === 'boolean' ? entry.mentioned : mentionedByText
+      const position = mentioned
+        ? (typeof entry?.position === 'number' ? entry.position : null)
+        : null
+      const sentiment = typeof entry?.sentiment === 'string' && entry.sentiment.trim()
+        ? entry.sentiment
+        : 'neutral'
+      return {
+        name,
+        mentioned,
+        position,
+        sentiment,
+      }
+    })
+  }
+
+  private resolveProvider(model: string): Provider {
+    const normalized = model.toLowerCase()
+    if (normalized.includes('gemini')) {
+      return 'gemini'
+    }
+    if (normalized.includes('sonar') || normalized.includes('perplexity')) {
+      return 'perplexity'
+    }
+    return 'openai'
+  }
+
+  private resolveWebSearchModel(model: string): string {
+    const override = process.env.OPENAI_WEB_SEARCH_MODEL
+    if (override) {
+      return override
+    }
+
+    const normalized = model.toLowerCase()
+    if (normalized.includes('nano')) {
+      const fallback = process.env.OPENAI_MODEL
+      if (fallback && !fallback.toLowerCase().includes('nano')) {
+        return fallback
+      }
+      return 'gpt-4.1-2025-04-14'
+    }
+
+    return model
+  }
+
+  private buildAnswerPrompt(promptText: string): string {
+    return `Answer the user question and return JSON with the following shape:\n{\n  \"answer\": \"<your answer>\",\n  \"citations\": [\"<url>\"]\n}\n\nRules:\n- citations must be URL strings only\n- provide 3-5 distinct citations when possible\n- if you cannot provide sources, return an empty array\n- do not include any additional keys\n\nQUESTION:\n${promptText}`
+  }
+
+  private async getOpenAIResponse(
+    promptText: string,
+    model: string,
+    systemPrompt: string
+  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+    const normalized = model.toLowerCase()
+    const modelToUse = normalized.includes('gpt-4')
+      ? (process.env.OPENAI_MODEL || model || 'gpt-4.1-2025-04-14')
+      : (process.env.OPENAI_MODEL_FAST || model || 'gpt-4.1-mini')
+
+    // Use Responses API with web_search for grounded citations
+    const useResponsesApi = process.env.OPENAI_USE_RESPONSES_API !== 'false'
+
+    if (useResponsesApi) {
+      return this.getOpenAIResponseWithWebSearch(promptText, modelToUse, systemPrompt)
+    }
+
+    // Fallback to chat completions (legacy behavior)
+    const response = await openai.chat.completions.create({
+      model: modelToUse,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: this.buildAnswerPrompt(promptText) },
+      ],
+      response_format: { type: 'json_object' },
+      max_completion_tokens: 4000,
+    })
+
+    const result = response.choices[0].message.content || ''
+    const parsed = this.parseJsonObject(result)
+
+    return {
+      answer: parsed?.answer || result || '',
+      citations: Array.isArray(parsed?.citations) ? parsed.citations : [],
+      provider: 'openai',
+      model: modelToUse,
+    }
+  }
+
+  private async getOpenAIResponseWithWebSearch(
+    promptText: string,
+    model: string,
+    systemPrompt: string
+  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+    const modelForSearch = this.resolveWebSearchModel(model)
+
+    if (process.env.LLM_DEBUG === 'true') {
+      console.log(`[OpenAI Web Search] Using model: ${modelForSearch}`)
+    }
+
+    const response = await openai.responses.create({
+      model: modelForSearch,
+      instructions: systemPrompt,
+      input: promptText,
+      tools: [{ type: 'web_search_preview' }],
+    })
+
+    if (process.env.LLM_DEBUG === 'true') {
+      console.log('[OpenAI Web Search] Response output items:', response.output?.length || 0)
+    }
+
+    // Extract text content and citations from the response
+    let answer = ''
+    const citations: string[] = []
+
+    for (const item of response.output) {
+      if (item.type === 'message') {
+        for (const content of item.content) {
+          if (content.type === 'output_text') {
+            answer += content.text
+
+            // Extract URL citations from annotations
+            if (content.annotations && content.annotations.length > 0) {
+              if (process.env.LLM_DEBUG === 'true') {
+                console.log(`[OpenAI Web Search] Found ${content.annotations.length} annotations`)
+              }
+              for (const annotation of content.annotations) {
+                if (annotation.type === 'url_citation' && annotation.url) {
+                  citations.push(annotation.url)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Deduplicate citations
+    const uniqueCitations = [...new Set(citations)]
+
+    if (process.env.LLM_DEBUG === 'true') {
+      console.log(`[OpenAI Web Search] Extracted ${uniqueCitations.length} unique citations`)
+    }
+
+    // Try to parse JSON from answer if it contains our expected format
+    const parsed = this.parseJsonObject(answer)
+
+    return {
+      answer: parsed?.answer || answer || '',
+      citations: uniqueCitations.length > 0 ? uniqueCitations : (Array.isArray(parsed?.citations) ? parsed.citations : []),
+      provider: 'openai',
+      model: modelForSearch,
+    }
+  }
+
+  private async getGeminiResponse(
+    promptText: string,
+    model: string,
+    systemPrompt: string
+  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+    const modelToUse = process.env.GEMINI_MODEL || model
+    const prompt = `${systemPrompt}\n\n${this.buildAnswerPrompt(promptText)}`
+    const { text, groundingCitations } = await this.callGeminiWithGrounding(modelToUse, prompt)
+    const parsed = this.parseJsonObject(text)
+
+    // Prefer grounding citations over self-reported ones
+    const citations = groundingCitations.length > 0
+      ? groundingCitations
+      : (Array.isArray(parsed?.citations) ? parsed.citations : [])
+
+    return {
+      answer: parsed?.answer || text || '',
+      citations,
+      provider: 'gemini',
+      model: modelToUse,
+    }
+  }
+
+  private async getPerplexityResponse(
+    promptText: string,
+    model: string,
+    systemPrompt: string
+  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+    const modelToUse = process.env.PERPLEXITY_MODEL || model
+    const result = await this.callPerplexity(modelToUse, systemPrompt, promptText)
+    const content = result.content || ''
+    const parsed = this.parseJsonObject(content)
+    const citations = Array.isArray(result.citations)
+      ? result.citations
+      : (Array.isArray(parsed?.citations) ? parsed.citations : [])
+
+    return {
+      answer: parsed?.answer || content,
+      citations,
+      provider: 'perplexity',
+      model: modelToUse,
+    }
+  }
+
+  private async getOpenAIAnalysis(analysisPrompt: string): Promise<any> {
+    const analysisResponse = await openai.chat.completions.create({
+      model: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+      messages: [{ role: 'user', content: analysisPrompt }],
+      response_format: { type: 'json_object' },
+      max_completion_tokens: 4000,
+    })
+
+    const result = analysisResponse.choices[0].message.content || ''
+    const parsed = this.parseJsonObject(result)
+    if (!parsed) {
+      throw new Error('No analysis result')
+    }
+    return parsed
+  }
+
+  private async getGeminiAnalysis(analysisPrompt: string, model: string): Promise<any> {
+    const modelToUse = process.env.GEMINI_MODEL || model
+    const result = await this.callGemini(modelToUse, analysisPrompt)
+    const parsed = this.parseJsonObject(result)
+    if (!parsed) {
+      throw new Error('No analysis result')
+    }
+    return parsed
+  }
+
+  private async callPerplexity(
+    model: string,
+    systemPrompt: string,
+    promptText: string
+  ): Promise<{ content: string; citations: string[] }> {
+    const apiKey = process.env.PERPLEXITY_API_KEY
+    if (!apiKey) {
+      throw new Error('PERPLEXITY_API_KEY is not configured')
+    }
+
+    const timeoutMs = Number(process.env.PERPLEXITY_TIMEOUT_MS || process.env.OPENAI_TIMEOUT_MS || 120000)
+    const maxAttempts = Number(process.env.PERPLEXITY_MAX_ATTEMPTS || 3)
+    const baseDelayMs = Number(process.env.PERPLEXITY_RETRY_DELAY_MS || 400)
+    const baseUrl = process.env.PERPLEXITY_API_URL || 'https://api.perplexity.ai'
+
+    return this.withRetry(async () => {
+      const response = await axios.post(
+        `${baseUrl}/chat/completions`,
+        {
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: this.buildAnswerPrompt(promptText) },
+          ],
+          temperature: 0.2,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          timeout: timeoutMs,
+        }
+      )
+
+      const message = response.data?.choices?.[0]?.message?.content || ''
+      const citations = Array.isArray(response.data?.citations)
+        ? response.data.citations
+        : Array.isArray(response.data?.choices?.[0]?.citations)
+          ? response.data.choices[0].citations
+          : Array.isArray(response.data?.choices?.[0]?.message?.citations)
+            ? response.data.choices[0].message.citations
+            : []
+      return { content: message, citations }
+    }, maxAttempts, baseDelayMs)
+  }
+
+  private parseJsonObject(raw: string): any | null {
+    if (!raw) return null
+    try {
+      return JSON.parse(raw)
+    } catch (error) {
+      const start = raw.indexOf('{')
+      const end = raw.lastIndexOf('}')
+      if (start === -1 || end === -1 || end <= start) {
+        return null
+      }
+      try {
+        return JSON.parse(raw.slice(start, end + 1))
+      } catch (innerError) {
+        return null
+      }
+    }
+  }
+
+  private async callGemini(model: string, prompt: string): Promise<string> {
+    const apiKey = process.env.GEMINI_API_KEY
+    if (!apiKey) {
+      throw new Error('GEMINI_API_KEY is not configured')
+    }
+
+    const timeoutMs = Number(process.env.GEMINI_TIMEOUT_MS || process.env.OPENAI_TIMEOUT_MS || 120000)
+    const maxAttempts = Number(process.env.GEMINI_MAX_ATTEMPTS || 3)
+    const baseDelayMs = Number(process.env.GEMINI_RETRY_DELAY_MS || 400)
+    const minIntervalMs = Number(process.env.GEMINI_THROTTLE_MS || 0)
+
+    return this.withRetry(async () => {
+      await this.throttleProvider('gemini', minIntervalMs)
+      const response = await axios.post(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: prompt }],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.2,
+          },
+        },
+        {
+          timeout: timeoutMs,
+        }
+      )
+
+      const parts = response.data?.candidates?.[0]?.content?.parts || []
+      return parts.map((part: any) => part.text).join('\n')
+    }, maxAttempts, baseDelayMs)
+  }
+
+  private async callGeminiWithGrounding(
+    model: string,
+    prompt: string
+  ): Promise<{ text: string; groundingCitations: string[] }> {
+    const apiKey = process.env.GEMINI_API_KEY
+    if (!apiKey) {
+      throw new Error('GEMINI_API_KEY is not configured')
+    }
+
+    // Grounding requests take longer - use 120s default
+    const timeoutMs = Number(process.env.GEMINI_GROUNDING_TIMEOUT_MS || 120000)
+    const maxAttempts = Number(process.env.GEMINI_MAX_ATTEMPTS || 3)
+    const baseDelayMs = Number(process.env.GEMINI_RETRY_DELAY_MS || 400)
+    const minIntervalMs = Number(process.env.GEMINI_THROTTLE_MS || 0)
+
+    return this.withRetry(async () => {
+      await this.throttleProvider('gemini', minIntervalMs)
+      const response = await axios.post(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: prompt }],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.2,
+          },
+          // Enable Google Search grounding for real-time citations
+          tools: [{ googleSearch: {} }],
+        },
+        {
+          timeout: timeoutMs,
+        }
+      )
+
+      const candidate = response.data?.candidates?.[0]
+      const parts = candidate?.content?.parts || []
+      const text = parts.map((part: any) => part.text).join('\n')
+
+      // Extract grounding citations from metadata
+      const groundingMetadata = candidate?.groundingMetadata
+      const groundingCitations: string[] = []
+
+      // Extract from groundingChunks (web search results)
+      if (groundingMetadata?.groundingChunks) {
+        for (const chunk of groundingMetadata.groundingChunks) {
+          if (chunk.web?.uri) {
+            groundingCitations.push(chunk.web.uri)
+          }
+        }
+      }
+
+      // Also check groundingSupports for additional sources
+      if (groundingMetadata?.groundingSupports) {
+        for (const support of groundingMetadata.groundingSupports) {
+          if (support.groundingChunkIndices) {
+            // These reference the groundingChunks, already captured above
+          }
+        }
+      }
+
+      // Deduplicate citations
+      const uniqueCitations = [...new Set(groundingCitations)]
+
+      return { text, groundingCitations: uniqueCitations }
+    }, maxAttempts, baseDelayMs)
+  }
+
+  private async withRetry<T>(
+    fn: () => Promise<T>,
+    maxAttempts: number,
+    baseDelayMs: number
+  ): Promise<T> {
+    let attempt = 0
+    let lastError: unknown
+    while (attempt < maxAttempts) {
+      try {
+        return await fn()
+      } catch (error) {
+        lastError = error
+        attempt += 1
+        if (attempt >= maxAttempts) {
+          break
+        }
+        const delay = this.getRetryDelayMs(error, baseDelayMs, attempt)
+        await this.sleep(delay)
+      }
+    }
+    throw lastError
+  }
+
+  private getRetryDelayMs(error: unknown, baseDelayMs: number, attempt: number): number {
+    const exponentialDelayMs = baseDelayMs * Math.pow(2, attempt - 1)
+    const retryAfterMs = this.getRetryAfterMs(error)
+    const retryInfoMs = this.getGeminiRetryDelayMs(error)
+    const delayMs = Math.max(exponentialDelayMs, retryAfterMs ?? 0, retryInfoMs ?? 0)
+    return this.addJitter(delayMs)
+  }
+
+  private getRetryAfterMs(error: unknown): number | null {
+    if (!axios.isAxiosError(error)) return null
+    const retryAfter = error.response?.headers?.['retry-after']
+    return this.parseRetryAfterHeader(retryAfter)
+  }
+
+  private parseRetryAfterHeader(value: unknown): number | null {
+    if (!value) return null
+    const rawValue = Array.isArray(value) ? value[0] : value
+    if (typeof rawValue !== 'string') return null
+    const seconds = Number(rawValue)
+    if (!Number.isNaN(seconds)) {
+      return Math.max(0, Math.ceil(seconds * 1000))
+    }
+    const dateMs = Date.parse(rawValue)
+    if (!Number.isNaN(dateMs)) {
+      return Math.max(0, dateMs - Date.now())
+    }
+    return null
+  }
+
+  private getGeminiRetryDelayMs(error: unknown): number | null {
+    if (!axios.isAxiosError(error)) return null
+    const details = (error.response?.data as any)?.error?.details
+    if (!Array.isArray(details)) return null
+    for (const detail of details) {
+      if (!detail || typeof detail !== 'object') continue
+      const delayMs = this.parseRetryDelayMs((detail as any).retryDelay)
+      if (delayMs !== null) return delayMs
+    }
+    return null
+  }
+
+  private parseRetryDelayMs(value: unknown): number | null {
+    if (value == null) return null
+    if (typeof value === 'string') {
+      const match = value.match(/^(\d+(\.\d+)?)s$/)
+      if (!match) return null
+      const seconds = Number(match[1])
+      if (Number.isNaN(seconds)) return null
+      return Math.max(0, Math.ceil(seconds * 1000))
+    }
+    if (typeof value === 'number') {
+      if (Number.isNaN(value)) return null
+      return Math.max(0, Math.ceil(value * 1000))
+    }
+    if (typeof value === 'object') {
+      const secondsRaw = (value as any).seconds
+      const nanosRaw = (value as any).nanos
+      const seconds = Number(secondsRaw ?? 0)
+      const nanos = Number(nanosRaw ?? 0)
+      if (Number.isNaN(seconds) && Number.isNaN(nanos)) return null
+      const ms = (Number.isNaN(seconds) ? 0 : seconds * 1000)
+        + (Number.isNaN(nanos) ? 0 : Math.floor(nanos / 1_000_000))
+      return Math.max(0, ms)
+    }
+    return null
+  }
+
+  private addJitter(delayMs: number): number {
+    if (!delayMs || delayMs <= 0) return 0
+    const jitterCap = Math.min(250, Math.ceil(delayMs * 0.1))
+    const jitter = jitterCap > 0 ? Math.floor(Math.random() * jitterCap) : 0
+    return delayMs + jitter
+  }
+
+  private async sleep(ms: number): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  private async throttleProvider(provider: Provider, minIntervalMs: number): Promise<void> {
+    if (!minIntervalMs || minIntervalMs <= 0) return
+    const lastCall = this.providerLastCall[provider] || 0
+    const elapsed = Date.now() - lastCall
+    if (elapsed < minIntervalMs) {
+      await this.sleep(minIntervalMs - elapsed)
+    }
+    this.providerLastCall[provider] = Date.now()
+  }
+
+  /**
+   * Run simulation for a single prompt across multiple models
+   */
+  async runPromptSimulationSet(
+    promptId: string,
+    models: string[],
+    runId?: string,
+    runsPerModel: number = 3
+  ): Promise<void> {
+    const prompt = await prisma.prompt.findUnique({
+      where: { id: promptId },
+      select: { companyId: true },
+    })
+
+    if (!prompt) {
+      throw new Error('Prompt not found')
+    }
+
+    const maxAttempts = Number(process.env.SIMULATION_MAX_ATTEMPTS || 3)
+    const baseDelayMs = Number(process.env.SIMULATION_RETRY_DELAY_MS || 500)
+    const runCount = Math.max(1, Math.floor(runsPerModel || 1))
+    const timeoutMs = Number(process.env.SIMULATION_RUN_TIMEOUT_MS || 15 * 60 * 1000)
+    const timeoutMinutes = Math.ceil(timeoutMs / 60000)
+    const startedAt = Date.now()
+    let completedTasks = 0
+    let failedTasks = 0
+    const errorDetails: Array<{ promptId: string; model: string; error: string }> = []
+
+    const hasTimedOut = () => Date.now() - startedAt >= timeoutMs
+
+    for (const model of models) {
+      for (let runIndex = 0; runIndex < runCount; runIndex += 1) {
+        if (hasTimedOut()) {
+          if (errorDetails.length < 10) {
+            errorDetails.push({
+              promptId,
+              model,
+              error: `Timed out after ${timeoutMinutes} minutes`,
+            })
+          }
+          if (runId) {
+            await prisma.simulationRun.update({
+              where: { id: runId },
+              data: {
+                completedTasks,
+                failedTasks,
+                status: 'STALE',
+                errorDetails,
+                completedAt: new Date(),
+              },
+            }).catch(err => console.error('Failed to update run progress:', err))
+          }
+          console.warn(`[Prompt Simulation] Run ${runId || 'n/a'} timed out after ${timeoutMinutes} minutes`)
+          return
+        }
+        try {
+          const result = await this.withRetry(
+            () => this.runSimulation(promptId, model),
+            maxAttempts,
+            baseDelayMs
+          )
+          await this.saveSimulation(prompt.companyId, { ...result, runId })
+          completedTasks += 1
+        } catch (error) {
+          failedTasks += 1
+          if (errorDetails.length < 10) {
+            errorDetails.push({
+              promptId,
+              model,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+          console.error(`Failed to simulate prompt ${promptId}:`, error)
+        }
+      }
+    }
+
+    if (runId) {
+      await prisma.simulationRun.update({
+        where: { id: runId },
+        data: {
+          completedTasks,
+          failedTasks,
+          status: failedTasks > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+          errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
+          completedAt: new Date(),
+        },
+      })
+
+      // Sync competitors from discovered ones after simulations complete
+      competitorService.syncCompetitorsFromDiscovered(prompt.companyId).catch(err => {
+        console.error('Failed to sync competitors after simulation:', err)
+      })
+
+      // Auto-track top 15 discovered competitors to populate leaderboard
+      leaderboardService.autoTrackTopCompetitors(prompt.companyId, 15).catch(err => {
+        console.error('Failed to auto-track competitors after simulation:', err)
+      })
+    }
+  }
+
+  /**
+   * Run batch simulation for all prompts
+   */
+  async runBatchSimulation(
+    companyId: string,
+    models: string[] = ['gpt-4.1-2025-04-14'],
+    runId?: string,
+    runsPerPrompt = 3
+  ): Promise<void> {
+    const prompts = await prisma.prompt.findMany({
+      where: { companyId, isActive: true },
+    })
+
+    const maxAttempts = Number(process.env.SIMULATION_MAX_ATTEMPTS || 3)
+    const baseDelayMs = Number(process.env.SIMULATION_RETRY_DELAY_MS || 500)
+    const runCount = Math.max(1, Math.floor(runsPerPrompt))
+    const timeoutMs = Number(process.env.SIMULATION_RUN_TIMEOUT_MS || 15 * 60 * 1000)
+    const timeoutMinutes = Math.ceil(timeoutMs / 60000)
+    const startedAt = Date.now()
+    let completedTasks = 0
+    let failedTasks = 0
+    const errorDetails: Array<{ promptId: string; model: string; error: string }> = []
+    const totalTasks = prompts.length * models.length * runCount
+
+    const hasTimedOut = () => Date.now() - startedAt >= timeoutMs
+    const markTimedOut = async (promptId: string, model: string) => {
+      if (errorDetails.length < 10) {
+        errorDetails.push({
+          promptId,
+          model,
+          error: `Timed out after ${timeoutMinutes} minutes`,
+        })
+      }
+      if (runId) {
+        await prisma.simulationRun.update({
+          where: { id: runId },
+          data: {
+            completedTasks,
+            failedTasks,
+            status: 'STALE',
+            errorDetails,
+            completedAt: new Date(),
+          },
+        }).catch(err => console.error('Failed to update run progress:', err))
+      }
+      console.warn(`[Batch Simulation] Run ${runId || 'n/a'} timed out after ${timeoutMinutes} minutes`)
+    }
+
+    console.log(
+      `[Batch Simulation] Starting ${totalTasks} tasks for company ${companyId} (run: ${runId}, repeats: ${runCount})`
+    )
+
+    for (const prompt of prompts) {
+      for (const model of models) {
+        for (let runIndex = 0; runIndex < runCount; runIndex += 1) {
+          if (hasTimedOut()) {
+            await markTimedOut(prompt.id, model)
+            return
+          }
+          try {
+            const result = await this.withRetry(
+              () => this.runSimulation(prompt.id, model),
+              maxAttempts,
+              baseDelayMs
+            )
+
+            const citations = result.citations || []
+            const simulation = await prisma.simulation.create({
+              data: {
+                promptId: result.promptId,
+                companyId,
+                aiModel: result.aiModel,
+                aiProvider: result.aiProvider,
+                responseText: result.responseText,
+                responseMetadata: {
+                  citations,
+                  citationsPresent: citations.length > 0,
+                  citationsCount: citations.length,
+                  retrievalMode: citations.length > 0 ? 'citations_present' : 'unknown',
+                  retrievalProvider: result.aiProvider || 'unknown',
+                },
+                mentionsCompany: result.mentionsCompany,
+                recommendationPosition: result.recommendationPosition,
+                sentiment: result.sentiment,
+                presenceQuality: result.presenceQuality,
+                presenceWeight: result.presenceWeight,
+                mentionsCompetitors: result.mentionsCompetitors,
+                analysisData: {
+                  analysisConfidence: result.analysisConfidence,
+                  analysisMethod: result.analysisMethod,
+                  newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
+                },
+                ...(runId && { runId }),
+              },
+            })
+
+            // Process citations in background (non-blocking)
+            if (result.citations && result.citations.length > 0) {
+              citationService.processCitationsBackground(
+                simulation.id,
+                companyId,
+                result.citations.map((url, index) => ({ url, position: index + 1 }))
+              )
+            }
+
+            // Save newly discovered competitors (non-blocking) - pass simulation ID for tracking
+            if (result.newCompetitorsDiscovered && result.newCompetitorsDiscovered.length > 0) {
+              this.saveDiscoveredCompetitors(companyId, result.newCompetitorsDiscovered, simulation.id).catch(err => {
+                console.error('Failed to save discovered competitors:', err)
+              })
+            }
+
+            completedTasks += 1
+
+            // Update progress incrementally every simulation (so UI can show real progress)
+            if (runId) {
+              await prisma.simulationRun.update({
+                where: { id: runId },
+                data: {
+                  completedTasks,
+                  failedTasks,
+                },
+              }).catch(err => console.error('Failed to update run progress:', err))
+            }
+
+            console.log(
+              `[Batch Simulation] Completed ${completedTasks}/${totalTasks} (${prompt.id} - ${model} #${runIndex + 1})`
+            )
+          } catch (error) {
+            failedTasks += 1
+            if (errorDetails.length < 10) {
+              errorDetails.push({
+                promptId: prompt.id,
+                model,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+            console.error(`[Batch Simulation] Failed ${prompt.id} - ${model} #${runIndex + 1}:`, error)
+
+            // Update failed count incrementally too
+            if (runId) {
+              await prisma.simulationRun.update({
+                where: { id: runId },
+                data: {
+                  completedTasks,
+                  failedTasks,
+                  errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
+                },
+              }).catch(err => console.error('Failed to update run progress:', err))
+            }
+          }
+        }
+      }
+    }
+
+    // Final update with completion status
+    if (runId) {
+      await prisma.simulationRun.update({
+        where: { id: runId },
+        data: {
+          completedTasks,
+          failedTasks,
+          status: failedTasks > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+          errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
+          completedAt: new Date(),
+        },
+      })
+
+      // Sync competitors from discovered ones after simulations complete
+      competitorService.syncCompetitorsFromDiscovered(companyId).catch(err => {
+        console.error('Failed to sync competitors after simulation:', err)
+      })
+
+      // Auto-track top 15 discovered competitors to populate leaderboard
+      leaderboardService.autoTrackTopCompetitors(companyId, 15).catch(err => {
+        console.error('Failed to auto-track competitors after batch simulation:', err)
+      })
+
+      // Run alert checks to detect new strong competitors, visibility drops, etc.
+      alertService.runAllChecks(companyId).catch(err => {
+        console.error('Failed to run alert checks after batch simulation:', err)
+      })
+    }
+
+    console.log(`[Batch Simulation] Finished run ${runId}: ${completedTasks} completed, ${failedTasks} failed`)
+  }
+
+  /**
+   * Save simulation result
+   */
+  async saveSimulation(companyId: string, result: SimulationResult & { runId?: string }): Promise<void> {
+    const citations = result.citations || []
+    const simulation = await prisma.simulation.create({
+      data: {
+        promptId: result.promptId,
+        companyId,
+        aiModel: result.aiModel,
+        aiProvider: result.aiProvider,
+        responseText: result.responseText,
+        responseMetadata: {
+          citations,
+          citationsPresent: citations.length > 0,
+          citationsCount: citations.length,
+          retrievalMode: citations.length > 0 ? 'citations_present' : 'unknown',
+          retrievalProvider: result.aiProvider || 'unknown',
+        },
+        mentionsCompany: result.mentionsCompany,
+        recommendationPosition: result.recommendationPosition,
+        sentiment: result.sentiment,
+        presenceQuality: result.presenceQuality,
+        presenceWeight: result.presenceWeight,
+        mentionsCompetitors: result.mentionsCompetitors,
+        analysisData: {
+          analysisConfidence: result.analysisConfidence,
+          analysisMethod: result.analysisMethod,
+          newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
+        },
+        ...(result.runId && { runId: result.runId }),
+      },
+    })
+
+    // Process citations in background (non-blocking)
+    if (result.citations && result.citations.length > 0) {
+      citationService.processCitationsBackground(
+        simulation.id,
+        companyId,
+        result.citations.map((url, index) => ({ url, position: index + 1 }))
+      )
+    }
+
+    // Save newly discovered competitors (non-blocking) - pass simulation ID for tracking
+    if (result.newCompetitorsDiscovered && result.newCompetitorsDiscovered.length > 0) {
+      this.saveDiscoveredCompetitors(companyId, result.newCompetitorsDiscovered, simulation.id).catch(err => {
+        console.error('Failed to save discovered competitors:', err)
+      })
+    }
+  }
+
+  /**
+   * Save newly discovered competitors from simulation analysis to DiscoveredCompetitor table
+   */
+  private async saveDiscoveredCompetitors(
+    companyId: string,
+    newCompetitors: Array<{ name: string; context: string }>,
+    simulationId?: string
+  ): Promise<void> {
+    if (!newCompetitors || newCompetitors.length === 0) return
+
+    // Get existing tracked competitor names to avoid duplicates
+    const existingCompetitors = await prisma.competitor.findMany({
+      where: { companyId },
+      select: { name: true },
+    })
+    const existingNames = new Set(existingCompetitors.map(c => c.name.toLowerCase()))
+
+    // Filter out any that are already tracked
+    const trulyNew = newCompetitors.filter(c => !existingNames.has(c.name.toLowerCase()))
+
+    if (trulyNew.length === 0) return
+
+    // Save to DiscoveredCompetitor table (upsert to handle duplicates)
+    for (const comp of trulyNew) {
+      const normalizedName = comp.name.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+      try {
+        const existing = await prisma.discoveredCompetitor.findUnique({
+          where: {
+            companyId_normalizedName: { companyId, normalizedName },
+          },
+        })
+
+        if (existing) {
+          // Update existing
+          const contexts = (existing.sampleContexts as string[]) || []
+          if (!contexts.includes(comp.context) && contexts.length < 5) {
+            contexts.push(comp.context)
+          }
+          const simIds = existing.simulationIds || []
+          if (simulationId && !simIds.includes(simulationId)) {
+            simIds.push(simulationId)
+          }
+
+          await prisma.discoveredCompetitor.update({
+            where: { id: existing.id },
+            data: {
+              mentionCount: existing.mentionCount + 1,
+              lastSeenAt: new Date(),
+              sampleContexts: contexts,
+              simulationIds: simIds,
+              confidenceScore: Math.min(1, existing.confidenceScore + 0.05),
+            },
+          })
+        } else {
+          // Create new
+          await prisma.discoveredCompetitor.create({
+            data: {
+              companyId,
+              name: comp.name,
+              normalizedName,
+              mentionCount: 1,
+              sampleContexts: [comp.context],
+              simulationIds: simulationId ? [simulationId] : [],
+              confidenceScore: 0.5,
+            },
+          })
+        }
+      } catch (err) {
+        // Skip duplicates silently
+        console.log(`Skipping duplicate discovered competitor: ${comp.name}`)
+      }
+    }
+
+    console.log(`Processed ${trulyNew.length} discovered competitors from simulation for company ${companyId}`)
+  }
+}
+
+export interface SimulationService {
+  runPromptSimulationSet(
+    promptId: string,
+    models: string[],
+    runId?: string,
+    runsPerModel?: number
+  ): Promise<void>
+  runBatchSimulation(
+    companyId: string,
+    models?: string[],
+    runId?: string,
+    runsPerPrompt?: number
+  ): Promise<void>
+  saveSimulation(companyId: string, result: SimulationResult & { runId?: string }): Promise<void>
+}
+
+export default new SimulationService()

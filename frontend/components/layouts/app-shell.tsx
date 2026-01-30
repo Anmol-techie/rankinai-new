@@ -1,0 +1,321 @@
+'use client'
+
+import { ReactNode } from 'react'
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { motion } from 'framer-motion'
+import {
+  Zap,
+  LayoutDashboard,
+  Database,
+  Search,
+  FileText,
+  Link2,
+  Users,
+  BarChart3,
+  Plus,
+  Play,
+  Command,
+  Settings,
+} from 'lucide-react'
+import { AlertsPanel } from '@/components/alerts-panel'
+
+interface AppShellProps {
+  children: ReactNode
+  companyId?: string
+  companyName?: string
+  onRunSimulations?: () => void
+  runningSimulation?: { completedTasks: number; totalTasks: number } | null
+}
+
+export function AppShell({
+  children,
+  companyId,
+  companyName,
+  onRunSimulations,
+  runningSimulation,
+}: AppShellProps) {
+  const pathname = usePathname()
+
+  const getActiveTab = () => {
+    if (pathname === '/dashboard') return 'dashboard'
+    if (pathname.includes('/brand-hub')) return 'brand-hub'
+    if (pathname.includes('/analytics')) return 'visibility'
+    if (pathname.includes('/prompts')) return 'prompts'
+    if (pathname.includes('/citations')) return 'citations'
+    if (pathname.includes('/competitors')) return 'competitors'
+    if (pathname.includes('/leaderboard')) return 'leaderboard'
+    if (pathname.includes('/settings')) return 'settings'
+    return 'dashboard'
+  }
+
+  const activeTab = getActiveTab()
+
+  const navItems = [
+    { key: 'dashboard', label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+    { key: 'brand-hub', label: 'Brand Hub', href: companyId ? `/companies/${companyId}/brand-hub` : '#', icon: Database },
+    { key: 'visibility', label: 'Visibility', href: companyId ? `/companies/${companyId}/analytics` : '#', icon: Search },
+    { key: 'prompts', label: 'Prompts', href: companyId ? `/companies/${companyId}/prompts` : '#', icon: FileText },
+    { key: 'citations', label: 'Citations', href: companyId ? `/companies/${companyId}/citations` : '#', icon: Link2 },
+    { key: 'competitors', label: 'Competitors', href: companyId ? `/companies/${companyId}/competitors` : '#', icon: Users },
+    { key: 'leaderboard', label: 'Leaderboard', href: companyId ? `/companies/${companyId}/leaderboard` : '#', icon: BarChart3 },
+    { key: 'settings', label: 'Settings', href: companyId ? `/companies/${companyId}/settings` : '#', icon: Settings },
+  ]
+
+  return (
+    <div className="min-h-screen w-full bg-[#FAFAFA] text-slate-900 font-sans antialiased selection:bg-blue-500/20 selection:text-blue-900 overflow-x-hidden">
+      {/* Ambient Background Mesh */}
+      <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
+        <div className="absolute top-[-20%] left-[-10%] w-[800px] h-[800px] bg-purple-200/30 rounded-full blur-[120px] mix-blend-multiply animate-pulse" />
+        <div className="absolute top-[-20%] right-[-10%] w-[600px] h-[600px] bg-blue-200/30 rounded-full blur-[100px] mix-blend-multiply" />
+        <div className="absolute bottom-[-20%] left-[20%] w-[600px] h-[600px] bg-pink-200/30 rounded-full blur-[100px] mix-blend-multiply" />
+      </div>
+
+      {/* Top Navigation */}
+      <nav className="sticky top-0 z-50 bg-white/70 backdrop-blur-xl border-b border-white/20 shadow-sm">
+        <div className="max-w-[1600px] mx-auto px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-8">
+            <Link href="/dashboard">
+              <motion.div
+                whileHover={{ scale: 1.05 }}
+                className="flex items-center gap-2.5 font-bold text-slate-900 text-base tracking-tight cursor-pointer"
+              >
+                <div className="w-8 h-8 bg-gradient-to-br from-slate-900 to-slate-700 rounded-xl flex items-center justify-center text-white shadow-lg shadow-slate-900/20">
+                  <Zap className="w-4 h-4 fill-current" />
+                </div>
+                RankInAI
+              </motion.div>
+            </Link>
+
+            <div className="hidden lg:flex items-center gap-1 bg-slate-100/50 p-1 rounded-xl border border-slate-200/50 backdrop-blur-sm">
+              {navItems.map((item) => (
+                <NavItem
+                  key={item.key}
+                  href={item.href}
+                  active={activeTab === item.key}
+                  icon={<item.icon className="w-4 h-4" />}
+                >
+                  {item.label}
+                </NavItem>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100/50 border border-slate-200/50 text-xs font-medium text-slate-500 mr-2">
+              <Command className="w-3 h-3" />
+              <span>K</span>
+            </div>
+
+            {/* Alerts Panel */}
+            {companyId && <AlertsPanel companyId={companyId} />}
+
+            <Link href="/companies/new">
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 hover:border-slate-300 transition-all shadow-sm"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Company
+              </motion.button>
+            </Link>
+
+            {onRunSimulations && (
+              runningSimulation ? (
+                <div className="flex items-center gap-3 px-4 py-2 bg-gradient-to-r from-slate-900 to-slate-800 rounded-xl shadow-lg shadow-slate-900/20">
+                  <motion.div
+                    animate={{ rotate: 360 }}
+                    transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
+                    className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full"
+                  />
+                  <span className="text-xs font-bold text-white">
+                    {runningSimulation.completedTasks}/{runningSimulation.totalTasks}
+                  </span>
+                </div>
+              ) : (
+                <motion.button
+                  whileHover={{ scale: 1.02, boxShadow: '0 10px 20px -5px rgba(59, 130, 246, 0.4)' }}
+                  whileTap={{ scale: 0.98 }}
+                  onClick={onRunSimulations}
+                  className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-slate-900 to-slate-800 rounded-xl hover:from-slate-800 hover:to-slate-700 transition-all shadow-lg shadow-slate-900/20"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Run Simulations
+                </motion.button>
+              )
+            )}
+          </div>
+        </div>
+      </nav>
+
+      {/* Main Content */}
+      <main className="max-w-[1600px] mx-auto px-6 py-10 relative z-10">
+        {children}
+      </main>
+    </div>
+  )
+}
+
+function NavItem({
+  children,
+  active = false,
+  icon,
+  href,
+}: {
+  children: ReactNode
+  active?: boolean
+  icon?: ReactNode
+  href: string
+}) {
+  return (
+    <Link href={href}>
+      <motion.div
+        whileHover={{ backgroundColor: active ? '' : 'rgba(255, 255, 255, 0.8)' }}
+        className={`
+          flex items-center gap-2 px-3 py-2 rounded-lg text-[13px] font-semibold transition-all relative cursor-pointer
+          ${active ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'}
+        `}
+      >
+        {icon}
+        {children}
+      </motion.div>
+    </Link>
+  )
+}
+
+// Page Header Component
+export function PageHeader({
+  badge,
+  title,
+  subtitle,
+  actions,
+}: {
+  badge?: string
+  title: string
+  subtitle?: string
+  actions?: ReactNode
+}) {
+  return (
+    <div className="mb-10 relative z-10">
+      <motion.div
+        initial={{ opacity: 0, y: 20 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.6, ease: 'easeOut' }}
+        className="relative"
+      >
+        <div className="absolute -top-10 -left-10 w-32 h-32 bg-blue-400/20 rounded-full blur-3xl" />
+
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div>
+            {badge && (
+              <div className="flex items-center gap-2 mb-3">
+                <span className="px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-600 text-[11px] font-bold uppercase tracking-wider backdrop-blur-sm">
+                  {badge}
+                </span>
+              </div>
+            )}
+
+            <h1 className="text-4xl md:text-5xl font-bold tracking-tight mb-2 text-transparent bg-clip-text bg-gradient-to-r from-slate-900 via-slate-800 to-slate-600 drop-shadow-sm">
+              {title}
+            </h1>
+
+            {subtitle && (
+              <p className="text-base text-slate-500 font-medium">
+                {subtitle}
+              </p>
+            )}
+          </div>
+
+          {actions && (
+            <div className="flex items-center gap-3">
+              {actions}
+            </div>
+          )}
+        </div>
+      </motion.div>
+    </div>
+  )
+}
+
+// Section Header Component
+export function SectionHeader({
+  title,
+  subtitle,
+  action,
+  icon,
+}: {
+  title: string
+  subtitle?: string
+  action?: ReactNode
+  icon?: ReactNode
+}) {
+  return (
+    <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center gap-3">
+        {icon && (
+          <div className="p-2 rounded-xl bg-slate-100 text-slate-600">
+            {icon}
+          </div>
+        )}
+        <div>
+          <h2 className="text-xl font-bold text-slate-900 tracking-tight">{title}</h2>
+          {subtitle && (
+            <p className="text-sm text-slate-500 font-medium">{subtitle}</p>
+          )}
+        </div>
+      </div>
+      {action}
+    </div>
+  )
+}
+
+// Loading State
+export function LoadingState({ message = 'Loading...' }: { message?: string }) {
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center">
+      <div className="text-center space-y-4">
+        <motion.div
+          animate={{ rotate: 360 }}
+          transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
+          className="w-12 h-12 mx-auto"
+        >
+          <div className="w-full h-full rounded-full border-2 border-slate-200 border-t-blue-500" />
+        </motion.div>
+        <p className="text-sm text-slate-500 font-medium">{message}</p>
+      </div>
+    </div>
+  )
+}
+
+// Empty State
+export function EmptyState({
+  icon,
+  title,
+  description,
+  action,
+}: {
+  icon?: ReactNode
+  title: string
+  description?: string
+  action?: ReactNode
+}) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="rounded-2xl border-2 border-dashed border-slate-200 bg-white/50 backdrop-blur-sm p-12 text-center"
+    >
+      {icon && (
+        <div className="w-16 h-16 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-4 text-slate-400">
+          {icon}
+        </div>
+      )}
+      <h3 className="text-lg font-semibold text-slate-900 mb-2">{title}</h3>
+      {description && (
+        <p className="text-sm text-slate-500 mb-6 max-w-md mx-auto">{description}</p>
+      )}
+      {action}
+    </motion.div>
+  )
+}

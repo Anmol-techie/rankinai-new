@@ -1,0 +1,478 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  name      String
+  password  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organizationMembers OrganizationMember[]
+}
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  plan      Plan     @default(FREE)
+  createdAt DateTime @default(now())
+
+  members   OrganizationMember[]
+  companies Company[]
+}
+
+enum Plan {
+  FREE
+  PRO
+  ENTERPRISE
+}
+
+model OrganizationMember {
+  id             String   @id @default(uuid())
+  organizationId String
+  userId         String
+  role           Role     @default(MEMBER)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+model Company {
+  id                 String         @id @default(uuid())
+  organizationId     String
+  name               String
+  websiteUrl         String
+  logoUrl            String?
+  overview           String?        @db.Text
+  language           String         @default("en")
+  industry           String?
+  targetRegions      String[]       @default(["GLOBAL"]) // Regions to track: GLOBAL, US, UK, INDIA, EUROPE, etc.
+  primaryRegion      String         @default("GLOBAL")    // Primary region for this company
+  rawScrapedContent  Json?
+  analyzedData       Json?
+  marketAnalysis     Json?
+  keywords           String[]
+  analysisStatus     AnalysisStatus @default(PENDING)
+  lastAnalyzedAt     DateTime?
+
+  // Scheduler settings
+  scheduleEnabled    Boolean        @default(false)
+  scheduleFrequency  ScheduleFrequency @default(WEEKLY)
+  scheduleTimezone   String         @default("UTC")
+  scheduleNextRunAt  DateTime?
+  scheduleLastRunAt  DateTime?
+  scheduleModels     String[]       @default(["gpt-4.1-2025-04-14"])
+  scheduleRunsPerPrompt Int         @default(3)
+
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  organization          Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  competitors           Competitor[]
+  prompts               Prompt[]
+  personas              Persona[]
+  simulations           Simulation[]
+  simulationRuns        SimulationRun[]
+  shareOfVoice          ShareOfVoice[]
+  geoRankings           GeoRanking[]
+  citationSources       CitationSource[]
+  leaderboardSnapshots  LeaderboardSnapshot[]
+  discoveredCompetitors DiscoveredCompetitor[]
+  achievements          Achievement[]
+  scheduledRunLogs      ScheduledRunLog[]
+  alerts                Alert[]
+}
+
+enum ScheduleFrequency {
+  DAILY
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+}
+
+// Customer personas for targeted prompt generation
+model Persona {
+  id          String   @id @default(uuid())
+  companyId   String
+  name        String   // e.g. "Frequent Traveler", "Budget-Conscious Parent"
+  description String?  @db.Text // Story-like description of background, goals, motivations
+  country     String?  // Target country code or "all" for all countries
+  isArchived  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+}
+
+enum AnalysisStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum SimulationRunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  COMPLETED_WITH_ERRORS
+  FAILED
+  STALE
+}
+
+enum PresenceQuality {
+  PRIMARY    // Main recommendation, featured prominently (weight: 100)
+  SECONDARY  // Alternative/option (weight: 70)
+  MENTION    // Brief mention, not recommended (weight: 40)
+  ABSENT     // Not mentioned (weight: 0)
+}
+
+model Competitor {
+  id              String   @id @default(uuid())
+  companyId       String
+  name            String
+  websiteUrl      String?
+  logoUrl         String?
+  overview        String?  @db.Text
+  source          String   @default("AUTO_DISCOVERED")
+  confidenceScore Float?
+  region          String   @default("GLOBAL") // Region this competitor is relevant for
+  createdAt       DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, region])
+}
+
+model Prompt {
+  id             String   @id @default(uuid())
+  companyId      String
+  promptText     String   @db.Text
+  topic          String?
+  tags           String[] @default([])
+  category       String?
+  intent         String?
+  intentStrength String?  @default("medium")
+  targetPersona  String?
+  region         String   @default("GLOBAL") // Target region for this prompt
+  isActive       Boolean  @default(true)
+  isEdited       Boolean  @default(false)
+  originalText   String?  @db.Text
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  simulations Simulation[]
+
+  @@index([companyId, region])
+}
+
+model Simulation {
+  id                    String           @id @default(uuid())
+  promptId              String
+  companyId             String
+  runId                 String?
+  aiModel               String
+  aiProvider            String
+  region                String           @default("GLOBAL") // Region this simulation was run for
+  responseText          String?          @db.Text
+  responseMetadata      Json?
+  mentionsCompany       Boolean          @default(false)
+  mentionsCompetitors   Json?
+  recommendationPosition Int?
+  sentiment             String?
+  presenceQuality       PresenceQuality? // PRIMARY, SECONDARY, MENTION, or ABSENT
+  presenceWeight        Int?             // Weighted score: 100, 70, 40, or 0
+  analysisData          Json?
+  analysisConfidence    Float            @default(1)
+  createdAt             DateTime         @default(now())
+
+  prompt    Prompt         @relation(fields: [promptId], references: [id], onDelete: Cascade)
+  company   Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  run       SimulationRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+  citations Citation[]
+
+  @@index([companyId, region])
+}
+
+model SimulationRun {
+  id             String              @id @default(uuid())
+  companyId      String
+  status         SimulationRunStatus @default(PENDING)
+  models         String[]
+  totalPrompts   Int                 @default(0)
+  totalTasks     Int                 @default(0)
+  completedTasks Int                 @default(0)
+  failedTasks    Int                 @default(0)
+  errorDetails   Json?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  company     Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  simulations Simulation[]
+}
+
+model ShareOfVoice {
+  id                     String   @id @default(uuid())
+  companyId              String
+  periodStart            DateTime
+  periodEnd              DateTime
+  periodType             String
+  totalSimulations       Int
+  companyMentions        Int
+  companyFirstPosition   Int
+  shareOfVoicePercentage Float
+  competitorBreakdown    Json?
+  sovChange              Float?
+  createdAt              DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, periodStart, periodType])
+}
+
+model GeoRanking {
+  id                 String   @id @default(uuid())
+  companyId          String
+  geo                String   // "global", "AE", "AE-Dubai", "US", "US-NYC", etc.
+  geoType            GeoType  // GLOBAL, COUNTRY, CITY
+  geoDisplayName     String   // "Global", "UAE", "Dubai", etc.
+  industry           String
+  geoScore           Float    // 0-100
+  industryRank       Int      // 1, 2, 3...
+  shareOfVoice       Float    // percentage
+  totalCompetitors   Int      // how many competitors in this geo
+  visibilityBreakdown Json?   // { brandAuthority, contentCoverage, localRelevance, reviewsReputation, technicalTrust, differentiation }
+  competitorShares   Json?    // [{ name, shareOfVoice, rank, geoScore }]
+  recommendedActions String[] // geo-specific boost actions
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, geo])
+  @@index([companyId])
+  @@index([geo])
+}
+
+enum GeoType {
+  GLOBAL
+  COUNTRY
+  CITY
+}
+
+// Citation tracking models (Profound-style)
+model CitationSource {
+  id               String        @id @default(uuid())
+  companyId        String
+  url              String        @db.Text
+  domain           String        // extracted domain (e.g., "linkedin.com")
+  pageTitle        String?       @db.Text
+  mediaType        MediaType     @default(EARNED)
+  mentionStatus    MentionStatus @default(UNCHECKED)
+  citationCount    Int           @default(0)
+  previousCount    Int           @default(0)
+  shareOfVoice     Float         @default(0)
+  previousShare    Float         @default(0)
+  rank             Int?
+  lastCheckedAt    DateTime?
+  lastCitedAt      DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  company   Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  citations Citation[]
+
+  @@unique([companyId, url])
+  @@index([companyId])
+  @@index([domain])
+  @@index([mediaType])
+}
+
+model Citation {
+  id               String   @id @default(uuid())
+  simulationId     String
+  citationSourceId String
+  url              String   @db.Text
+  title            String?  @db.Text
+  position         Int?     // position in the response (1st, 2nd, etc.)
+  createdAt        DateTime @default(now())
+
+  simulation     Simulation     @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+  citationSource CitationSource @relation(fields: [citationSourceId], references: [id], onDelete: Cascade)
+
+  @@index([simulationId])
+  @@index([citationSourceId])
+}
+
+enum MediaType {
+  EARNED    // blogs, news, articles
+  SOCIAL    // LinkedIn, Reddit, Twitter, etc.
+  OWNED     // company's own website
+  PAID      // ads, sponsored content
+}
+
+enum MentionStatus {
+  MENTIONED   // company is mentioned on the page
+  UNDETECTED  // page exists but company not mentioned
+  UNCHECKED   // not yet checked
+  UNAVAILABLE // page couldn't be fetched
+}
+
+// Leaderboard snapshot for tracking rank changes over time
+model LeaderboardSnapshot {
+  id              String   @id @default(uuid())
+  companyId       String
+  snapshotDate    DateTime @default(now())
+  snapshotWeek    Int      // ISO week number
+  snapshotYear    Int
+  rankings        Json     // Array of { competitorId, competitorName, rank, shareOfVoice, mentions, firstPositions, score }
+  yourRank        Int
+  yourShareOfVoice Float
+  yourMentions    Int
+  yourFirstPositions Int
+  yourScore       Float    // Composite gamification score
+  totalCompetitors Int
+  topMover        Json?    // { name, rankChange, direction }
+  biggestThreat   Json?    // { name, reason }
+  weeklyHighlights Json?   // { newCompetitors, droppedCompetitors, significantChanges }
+  createdAt       DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, snapshotWeek, snapshotYear])
+  @@index([companyId])
+  @@index([snapshotDate])
+}
+
+// Competitors discovered from AI simulation responses
+model DiscoveredCompetitor {
+  id               String   @id @default(uuid())
+  companyId        String
+  name             String
+  normalizedName   String   // lowercase, no special chars for dedup
+  mentionCount     Int      @default(1)
+  firstSeenAt      DateTime @default(now())
+  lastSeenAt       DateTime @default(now())
+  discoverySource  String   @default("SIMULATION") // SIMULATION, CITATION, etc.
+  isTracked        Boolean  @default(false) // Whether added to main Competitor list
+  isIgnored        Boolean  @default(false) // User chose to ignore
+  sampleContexts   Json?    // Array of sample response snippets where mentioned
+  simulationIds    String[] // IDs of simulations where discovered
+  confidenceScore  Float    @default(0.5)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, normalizedName])
+  @@index([companyId])
+  @@index([isTracked])
+  @@index([mentionCount])
+}
+
+// Achievement badges for gamification
+model Achievement {
+  id          String   @id @default(uuid())
+  companyId   String
+  type        String   // FIRST_PLACE_STREAK, RANK_UP, SOV_MILESTONE, etc.
+  title       String
+  description String
+  icon        String   // emoji or icon name
+  earnedAt    DateTime @default(now())
+  metadata    Json?    // Additional context
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([type])
+}
+
+// Scheduled run audit log
+model ScheduledRunLog {
+  id             String              @id @default(uuid())
+  companyId      String
+  scheduledAt    DateTime            // When it was scheduled to run
+  startedAt      DateTime?           // When it actually started
+  completedAt    DateTime?           // When it finished
+  status         ScheduledRunStatus  @default(PENDING)
+  runId          String?             // Reference to SimulationRun
+  totalPrompts   Int                 @default(0)
+  completedPrompts Int               @default(0)
+  failedPrompts  Int                 @default(0)
+  errorMessage   String?             @db.Text
+  triggeredBy    String              @default("SCHEDULER") // SCHEDULER, MANUAL, API
+  createdAt      DateTime            @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([scheduledAt])
+  @@index([status])
+}
+
+enum ScheduledRunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+// Alert system for notifications
+model Alert {
+  id          String      @id @default(uuid())
+  companyId   String
+  type        AlertType
+  severity    AlertSeverity @default(MEDIUM)
+  title       String
+  message     String      @db.Text
+  data        Json?       // Additional context data
+  isRead      Boolean     @default(false)
+  isDismissed Boolean     @default(false)
+  createdAt   DateTime    @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([type])
+  @@index([isRead])
+  @@index([createdAt])
+}
+
+enum AlertType {
+  NEW_STRONG_COMPETITOR   // High SOV or rapid growth competitor detected
+  VISIBILITY_DROP         // Significant visibility decrease
+  RANK_CHANGE            // Company rank changed significantly
+  SOV_MILESTONE          // Share of voice milestone reached
+  COMPETITOR_SURGE       // Existing competitor showing rapid growth
+  CITATION_SPIKE         // Unusual citation activity
+}
+
+enum AlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}

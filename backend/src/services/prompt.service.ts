@@ -1,0 +1,631 @@
+import { z } from 'zod'
+import prisma from '../lib/db'
+import { openai } from '../lib/openai'
+
+export interface GeneratedPrompt {
+  text: string
+  topic?: string
+  targetPersona?: string
+  intentType?: string
+  lengthType?: string
+  difficulty?: string
+  specificity?: string
+  bucket?: string
+  brandAwareness?: string
+  region?: string
+}
+
+// Human-readable region names for prompt injection
+const REGION_DISPLAY_NAMES: Record<string, string> = {
+  GLOBAL: '',
+  US: 'United States',
+  UK: 'United Kingdom',
+  INDIA: 'India',
+  UAE: 'UAE',
+  EUROPE: 'Europe',
+  CANADA: 'Canada',
+  AUSTRALIA: 'Australia',
+  GERMANY: 'Germany',
+  SINGAPORE: 'Singapore',
+  ASIA_PACIFIC: 'Asia Pacific',
+  LATAM: 'Latin America',
+}
+
+const generatedPromptSchema = z.object({
+  text: z.string().optional(),
+  script: z.string().optional(),
+  prompt: z.string().optional(),
+  topic: z.string().optional(),
+  targetPersona: z.string().optional().default(''),
+  intentType: z.string().optional(),
+  lengthType: z.string().optional(),
+  difficulty: z.string().optional(),
+  specificity: z.string().optional(),
+  bucket: z.string().optional(),
+  brandAwareness: z.string().optional(),
+}).transform((data) => ({
+  text: (data.text || data.script || data.prompt || '').trim(),
+  topic: data.topic,
+  targetPersona: (data.targetPersona ?? '').trim(),
+  intentType: data.intentType,
+  lengthType: data.lengthType,
+  difficulty: data.difficulty,
+  specificity: data.specificity,
+  bucket: data.bucket,
+  brandAwareness: data.brandAwareness,
+}))
+
+const promptListSchema = z.object({
+  prompts: z.array(generatedPromptSchema),
+})
+
+export class PromptService {
+  private static readonly MAX_PROMPTS = 75
+  private static readonly PROMPTS_PER_TOPIC = 75
+  private static readonly MIN_PROMPT_WORDS = Number(process.env.PROMPT_MIN_WORDS || 3)
+  private static readonly MIN_PROMPT_LENGTH = Number(process.env.PROMPT_MIN_LENGTH || 8)
+  private static readonly MAX_PROMPT_WORDS = Number(process.env.PROMPT_MAX_WORDS || 26)
+  private static readonly MAX_PROMPT_LENGTH = Number(process.env.PROMPT_MAX_LENGTH || 200)
+  private static readonly MAX_PROMPT_SENTENCES = Number(process.env.PROMPT_MAX_SENTENCES || 1)
+  private static readonly TOPIC_CONCURRENCY = Number(process.env.PROMPT_TOPIC_CONCURRENCY || 4)
+
+  /**
+   * Generate prompts automatically based on company profile
+   */
+  async generatePrompts(companyId: string): Promise<GeneratedPrompt[]> {
+    try {
+      // Get company data with personas
+      const [company, personas] = await Promise.all([
+        prisma.company.findUnique({
+          where: { id: companyId },
+          include: {
+            competitors: true,
+          },
+        }),
+        prisma.persona.findMany({
+          where: {
+            companyId,
+            isArchived: false,
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ])
+
+      if (!company || !company.analyzedData) {
+        throw new Error('Company not found or not analyzed')
+      }
+
+      const analyzedData = company.analyzedData as any
+
+      // Generate prompts using AI
+      const prompts = await this.callOpenAIForPrompts(company, analyzedData, personas)
+
+      return prompts
+    } catch (error) {
+      console.error('Prompt generation error:', error)
+      throw new Error(`Failed to generate prompts: ${error}`)
+    }
+  }
+
+  /**
+   * Call OpenAI to generate realistic customer prompts
+   */
+  private async callOpenAIForPrompts(company: any, analyzedData: any, personas: any[]): Promise<GeneratedPrompt[]> {
+    const brandHub = analyzedData.brandHub || {}
+    const competitorNames = (() => {
+      const fromCompany = Array.isArray(company.competitors)
+        ? company.competitors.map((c: any) => c.name)
+        : []
+      const fromBrandHub = Array.isArray(brandHub.competitors)
+        ? brandHub.competitors
+        : []
+      const fromOnboarding = typeof brandHub?.onboardingAnswers?.competitors === 'string'
+        ? brandHub.onboardingAnswers.competitors.split(',')
+        : []
+      const all = [...fromCompany, ...fromBrandHub, ...fromOnboarding]
+        .map((name: any) => (typeof name === 'string' ? name.trim() : ''))
+        .filter(Boolean)
+      return Array.from(new Set(all)).join(', ')
+    })()
+    const rawTopicList = this.buildTopicList(company, analyzedData)
+    const maxTopics = Math.ceil(PromptService.MAX_PROMPTS / PromptService.PROMPTS_PER_TOPIC)
+    const topicList = rawTopicList.slice(0, maxTopics)
+
+    // buildTopicList now always returns at least one topic (has fallbacks)
+    const topicCountLabel = rawTopicList.length > topicList.length
+      ? `${topicList.length} (of ${rawTopicList.length})`
+      : `${topicList.length}`
+    console.log(`Generating prompts for ${topicCountLabel} topics: ${topicList.slice(0, 5).join(', ')}${topicList.length > 5 ? '...' : ''}`)
+
+    const prompts: GeneratedPrompt[] = []
+    let topicIndex = 0
+
+    const runTopic = async () => {
+      while (true) {
+        if (prompts.length >= PromptService.MAX_PROMPTS) return
+        const currentIndex = topicIndex
+        if (currentIndex >= topicList.length) return
+        topicIndex += 1
+
+        const topic = topicList[currentIndex]
+        const topicPrompts = await this.callOpenAIForTopicPrompts(
+          company,
+          analyzedData,
+          brandHub,
+          competitorNames,
+          topic,
+          personas
+        )
+        prompts.push(...topicPrompts)
+      }
+    }
+
+    const concurrency = Math.max(1, PromptService.TOPIC_CONCURRENCY)
+    const workers = Array.from(
+      { length: Math.min(concurrency, topicList.length) },
+      () => runTopic()
+    )
+    await Promise.all(workers)
+
+    const bannedTerms = Array.isArray(brandHub?.brandTerms?.banned)
+      ? brandHub.brandTerms.banned
+          .map((term: any) => (typeof term === 'string' ? term.trim().toLowerCase() : ''))
+          .filter(Boolean)
+      : []
+    const filteredPrompts = bannedTerms.length > 0
+      ? prompts.filter(p => {
+          const textLower = p.text.toLowerCase()
+          if (bannedTerms.some((term: string) => textLower.includes(term))) {
+            console.warn(`Filtered out prompt containing banned brand term: "${p.text}"`)
+            return false
+          }
+          return true
+        })
+      : prompts
+
+    return this.normalizePrompts(filteredPrompts)
+  }
+
+  private collectTopicStrings(input: unknown): string[] {
+    if (!input) return []
+    if (Array.isArray(input)) {
+      return input.flatMap(item => this.collectTopicStrings(item))
+    }
+    if (typeof input === 'string') {
+      return input
+        .split(',')
+        .map(value => value.trim())
+        .filter(Boolean)
+    }
+    if (typeof input === 'object') {
+      const candidate = (input as any).name || (input as any).title || (input as any).keyword
+      if (typeof candidate === 'string') {
+        return [candidate.trim()].filter(Boolean)
+      }
+    }
+    return []
+  }
+
+  private buildTopicList(company: any, analyzedData: any): string[] {
+    const brandHub = analyzedData.brandHub || {}
+    const brandKeywords = this.collectTopicStrings(brandHub.keywords)
+    if (brandKeywords.length > 0) {
+      return Array.from(new Set(brandKeywords))
+    }
+
+    const topicClusters = this.collectTopicStrings(
+      Array.isArray(brandHub.topics)
+        ? brandHub.topics.map((topic: any) => [topic?.name, topic?.keywords])
+        : []
+    )
+    const fallbackCandidates = [
+      ...topicClusters,
+      ...this.collectTopicStrings(brandHub.productLines),
+      ...this.collectTopicStrings(brandHub.valueProps),
+      ...this.collectTopicStrings(brandHub.targetCustomers),
+      ...this.collectTopicStrings(analyzedData.topics),
+      ...this.collectTopicStrings(analyzedData.keywords),
+      ...this.collectTopicStrings(company.keywords),
+      ...this.collectTopicStrings(analyzedData.keyFeatures),
+      ...this.collectTopicStrings(analyzedData.uniqueSellingPropositions),
+    ]
+
+    if (fallbackCandidates.length > 0) {
+      return Array.from(new Set(fallbackCandidates))
+    }
+
+    // Ultimate fallback: use industry + company name
+    const ultimateFallback: string[] = []
+    const analyzedIndustry = typeof analyzedData.industry === 'string' ? analyzedData.industry.trim() : ''
+    const companyIndustry = typeof company.industry === 'string' ? company.industry.trim() : ''
+    if (analyzedIndustry && analyzedIndustry.toLowerCase() !== 'unknown') {
+      ultimateFallback.push(analyzedIndustry)
+    }
+    if (companyIndustry && companyIndustry.toLowerCase() !== 'unknown') {
+      ultimateFallback.push(companyIndustry)
+    }
+    if (company.name) {
+      ultimateFallback.push(`${company.name} services`)
+    }
+
+    return ultimateFallback.length > 0 ? Array.from(new Set(ultimateFallback)) : ['general services']
+  }
+
+  private async callOpenAIForTopicPrompts(
+    company: any,
+    analyzedData: any,
+    brandHub: any,
+    competitorNames: string,
+    topic: string,
+    personas: any[] = [],
+    region?: string
+  ): Promise<GeneratedPrompt[]> {
+    // Use company's target regions - check both new field and legacy location settings
+    const targetRegions = Array.isArray(company.targetRegions) && company.targetRegions.length > 0
+      ? company.targetRegions
+      : ['GLOBAL']
+    const primaryRegion = region || company.primaryRegion || targetRegions[0] || 'GLOBAL'
+    const isGlobal = primaryRegion === 'GLOBAL'
+
+    // Get human-readable region name for prompt injection
+    const regionDisplayName = REGION_DISPLAY_NAMES[primaryRegion] || primaryRegion
+
+    // Legacy location settings fallback
+    const locationSettings = brandHub?.locationSettings || {}
+    const legacyLocations = Array.isArray(locationSettings.primaryLocations)
+      ? locationSettings.primaryLocations.filter(Boolean).join(', ')
+      : ''
+
+    // Determine final location string for prompts
+    const locationString = !isGlobal ? regionDisplayName : legacyLocations
+    const isLocationBased = !isGlobal || Boolean(locationSettings.isLocationBased)
+
+    // Build rich persona descriptions from database
+    const personaDescriptions = personas.length > 0
+      ? personas.map((p, i) => {
+          const countryInfo = p.country && p.country !== 'all' ? ` [${p.country}]` : ''
+          return `${i + 1}. ${p.name}${countryInfo}: ${p.description || 'No description provided'}`
+        }).join('\n')
+      : ''
+
+    const bucketTypes = ['discovery', 'comparison', 'trust_validation']
+    const promptsPerBucket = Math.floor(PromptService.PROMPTS_PER_TOPIC / bucketTypes.length)
+
+    const getString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+    const listFrom = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.map(item => getString(item)).filter(Boolean)
+        : []
+    const brandName = getString(company.name) || getString(analyzedData.companyName)
+    const productName = getString(analyzedData.productName)
+    const industry = getString(analyzedData.industry) || getString(company.industry)
+    const overview = getString(company.overview) || getString(brandHub?.about) || getString(analyzedData.overview)
+    const targetAudience = listFrom(analyzedData.targetAudience)
+    const keyFeatures = listFrom(analyzedData.keyFeatures)
+    const painPoints = listFrom(analyzedData.painPoints)
+
+    const userPrompt = `
+Generate exactly ${PromptService.PROMPTS_PER_TOPIC} UNIQUE, realistic prompts that real people would type into ChatGPT, Gemini, or Perplexity in 2026.
+
+These prompts are for an AEO/GEO platform that measures "share of voice" in AI recommendations.
+Prompts must be discovery/recommendation queries where AI would suggest, list, compare, or rank businesses/products/services in this category.
+
+TOPIC / CATEGORY:
+${topic}
+
+--- BUSINESS CONTEXT (use lightly; NEVER mention competitor names) ---
+${brandName ? `BRAND NAME (for brand-aware prompts only): ${brandName}` : ''}
+${productName ? `PRODUCT/SERVICE (optional): ${productName}` : ''}
+INDUSTRY / CATEGORY: ${industry}
+WHAT THIS BUSINESS TYPE OFFERS: ${overview}
+TARGET USERS: ${targetAudience.join(', ')}
+KEY CAPABILITIES: ${keyFeatures.join(', ')}
+PAIN POINTS (use lightly): ${painPoints.join(', ')}
+${isLocationBased ? `REGION / SERVICE AREA (MUST USE): ${locationString}` : ''}
+PERSONAS (optional): ${personaDescriptions || ''}
+--- END CONTEXT ---
+
+ABSOLUTE REQUIREMENTS:
+
+1) BUCKETS (MANDATORY)
+Generate exactly ${PromptService.PROMPTS_PER_TOPIC} prompts total:
+- ${promptsPerBucket} discovery (brand-agnostic)
+- ${promptsPerBucket} comparison
+- ${promptsPerBucket} trust_validation
+Each prompt must include "bucket" with one of: ${bucketTypes.join(', ')}.
+
+Bucket guidance:
+- discovery: category-only suggestions, brand-agnostic.
+- comparison: compare options, tradeoffs, or "A vs B" without competitor names.
+- trust_validation: ask about trust, safety, legitimacy, reputation, or reviews.
+
+2) BRAND AWARENESS LABELING
+- Each prompt must include "brandAwareness": "known" or "unknown".
+- brandAwareness = "known": prompt MUST mention the brand name from context.
+- brandAwareness = "unknown": prompt must NOT mention any brand or competitor names.
+- Discovery bucket must be brandAwareness = "unknown".
+
+3) PROMPTS MUST ASK FOR SUGGESTIONS / RANKINGS (NOT SOLUTIONS)
+- Every prompt must clearly request: recommendations, best options, top lists, comparisons, alternatives, shortlists.
+- Avoid prompts that sound like personal problem-solving or advice like: "what should I do", "how do I fix", "help me with my issue".
+- Good verbs: recommend, suggest, best, top, shortlist, compare, alternatives, worth it, trusted.
+
+4) LOCATION HANDLING (STRICT)
+${isLocationBased ? `
+- Every single prompt MUST include the provided location/region from REGIONS/SERVICE AREA.
+- Use the exact location name(s) given (country/city/area).
+- NEVER use "near me", "around here", or vague location terms.` : `
+- Do NOT include any location references.`}
+
+5) PROMPT STYLE
+- Short, natural, direct - like real people type.
+- No long intros like "As someone who...", "With my busy schedule..."
+- Keep prompts 1 sentence.
+
+6) LENGTH MIX (still keep variety)
+- 25% ultra-short (3-7 words)
+- 55% normal (8-16 words)
+- 20% advanced (17-26 words, still 1 sentence)
+
+7) PERSONA TAGGING (optional mix)
+- Only 30-45% prompts should have targetPersona filled.
+- The rest must have targetPersona = "".
+- Do NOT write persona descriptions inside the prompt.
+
+Return ONLY valid JSON:
+{
+  "prompts": [
+    {
+      "text": "exact user prompt",
+      "bucket": "${bucketTypes.join('|')}",
+      "brandAwareness": "known|unknown",
+      "lengthType": "ultra_short|normal|advanced",
+      "difficulty": "easy|medium|hard",
+      "specificity": "broad|specific",
+      "targetPersona": ""
+    }
+  ]
+}
+
+FINAL CHECK:
+If a prompt would NOT realistically make an AI recommend or list options, REMOVE IT.
+`
+
+    const response = await this.withRetry(async () => {
+      console.log("USERPROMPT",userPrompt)
+      return openai.chat.completions.create({
+        model: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+        messages: [
+          { role: 'system', content: `You are an expert at writing realistic, single-sentence AI prompts that real people ask assistants in 2026. Keep them natural, direct, and free of slang, swearing, or corporate/SEO language.` },
+          { role: 'user', content: userPrompt },
+        ],
+        response_format: { type: 'json_object' },
+        max_completion_tokens: 5000,
+        temperature: 1.0,
+      })
+    })
+
+    const result = response.choices[0].message.content
+    if (!result) {
+      throw new Error('No response from OpenAI')
+    }
+
+    let parsed: any
+    try {
+      parsed = JSON.parse(result)
+    } catch (error) {
+      const match = result.match(/\{[\s\S]*\}/)
+      if (!match) {
+        console.error('Failed to parse OpenAI response:', result)
+        throw error
+      }
+      parsed = JSON.parse(match[0])
+    }
+
+    let prompts: GeneratedPrompt[] = []
+    const parsedArray = z.array(generatedPromptSchema).safeParse(parsed)
+    if (parsedArray.success) {
+      prompts = parsedArray.data
+    } else {
+      const parsedList = promptListSchema.safeParse(parsed)
+      if (parsedList.success) {
+        prompts = parsedList.data.prompts
+      } else {
+        const parsedSingle = generatedPromptSchema.safeParse(parsed)
+        if (parsedSingle.success) {
+          prompts = [parsedSingle.data]
+        } else {
+          console.error('Unexpected OpenAI response format:', parsed)
+          throw new Error('Invalid response format from OpenAI')
+        }
+      }
+    }
+
+    return prompts.map(prompt => ({
+      ...prompt,
+      topic,
+      region: primaryRegion, // Associate each prompt with its region
+    }))
+  }
+
+  private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
+    const maxAttempts = Number(process.env.OPENAI_RETRY_ATTEMPTS || 3)
+    const baseDelay = Number(process.env.OPENAI_RETRY_DELAY_MS || 800)
+    let lastError: unknown
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await fn()
+      } catch (error) {
+        lastError = error
+        if (attempt === maxAttempts) break
+        const delay = baseDelay * attempt
+        await new Promise(resolve => setTimeout(resolve, delay))
+      }
+    }
+
+    throw lastError
+  }
+
+  private normalizePrompts(prompts: GeneratedPrompt[]): GeneratedPrompt[] {
+    const normalized: GeneratedPrompt[] = []
+    const seen = new Set<string>()
+    // Also track semantic similarity to avoid near-duplicates
+    const normalizedTexts: string[] = []
+
+    for (const prompt of prompts) {
+      if (!prompt || typeof prompt.text !== 'string') continue
+      const text = this.cleanPromptText(prompt.text)
+      if (!this.isQualityPrompt(text)) continue
+
+      const key = text.toLowerCase()
+      if (seen.has(key)) continue
+
+      // Check for near-duplicates (same core question)
+      const normalized_key = key.replace(/[?!.,]/g, '').replace(/\s+/g, ' ').trim()
+      if (normalizedTexts.some(existing => this.isSimilar(existing, normalized_key))) {
+        continue
+      }
+
+      seen.add(key)
+      normalizedTexts.push(normalized_key)
+
+      const normalizedPrompt: GeneratedPrompt = {
+        text,
+        topic: (prompt.topic || '').trim() || undefined,
+        targetPersona: this.normalizePersona(prompt.targetPersona),
+        intentType: typeof prompt.intentType === 'string' ? prompt.intentType.trim() : undefined,
+        lengthType: typeof prompt.lengthType === 'string' ? prompt.lengthType.trim() : undefined,
+        difficulty: typeof prompt.difficulty === 'string' ? prompt.difficulty.trim() : undefined,
+        specificity: typeof prompt.specificity === 'string' ? prompt.specificity.trim() : undefined,
+        bucket: typeof prompt.bucket === 'string' ? prompt.bucket.trim() : undefined,
+        brandAwareness: typeof prompt.brandAwareness === 'string' ? prompt.brandAwareness.trim() : undefined,
+      }
+
+      normalized.push(normalizedPrompt)
+
+      if (normalized.length >= PromptService.MAX_PROMPTS) {
+        break
+      }
+    }
+
+    return normalized
+  }
+
+  private isSimilar(a: string, b: string): boolean {
+    // Simple similarity check - if strings share 80%+ of words, consider similar
+    const wordsA = new Set(a.split(' ').filter(w => w.length > 3))
+    const wordsB = new Set(b.split(' ').filter(w => w.length > 3))
+    if (wordsA.size === 0 || wordsB.size === 0) return false
+
+    const intersection = [...wordsA].filter(w => wordsB.has(w)).length
+    const similarity = intersection / Math.min(wordsA.size, wordsB.size)
+    return similarity > 0.8
+  }
+
+  private cleanPromptText(text: string): string {
+    return text
+      .replace(/^\s*[-*]\s*/, '')
+      .replace(/^\s*\d+[\).\-\s]+/, '')
+      .replace(/^[\"\u201C\u201D]+|[\"\u201C\u201D]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  private isQualityPrompt(text: string): boolean {
+    const words = text.split(/\s+/).filter(Boolean)
+    if (text.length < PromptService.MIN_PROMPT_LENGTH) return false
+    if (words.length < PromptService.MIN_PROMPT_WORDS) return false
+    if (text.length > PromptService.MAX_PROMPT_LENGTH || words.length > PromptService.MAX_PROMPT_WORDS) {
+      console.warn(`Rejected long prompt (${words.length} words, ${text.length} chars): "${text}"`)
+      return false
+    }
+    const sentenceCount = this.countSentences(text)
+    if (sentenceCount > PromptService.MAX_PROMPT_SENTENCES) {
+      console.warn(`Rejected multi-sentence prompt (${sentenceCount} sentences): "${text}"`)
+      return false
+    }
+    if (/^prompt\s*\d+/i.test(text)) return false
+    return true
+  }
+
+  private countSentences(text: string): number {
+    const normalized = text.replace(/\.{2,}/g, '.')
+    const matches = normalized.match(/[.!?]/g)
+    return matches ? matches.length : 1
+
+  }
+
+  private normalizePersona(value?: string): string {
+    return (value || '').trim()
+  }
+
+  /**
+   * Save generated prompts to database
+   */
+  async savePrompts(companyId: string, prompts: GeneratedPrompt[]): Promise<void> {
+    // Ensure prompts is an array
+    if (!Array.isArray(prompts)) {
+      console.error('savePrompts received non-array:', prompts)
+      throw new Error('Prompts must be an array')
+    }
+
+    // Filter out invalid prompts
+    const validPrompts = prompts.filter(p => p && p.text && p.text.trim())
+
+    if (validPrompts.length === 0) {
+      console.warn('No valid prompts to save')
+      return
+    }
+
+    await prisma.prompt.createMany({
+      data: validPrompts.map(p => {
+        const targetPersona = p.targetPersona && p.targetPersona.trim().length > 0
+          ? p.targetPersona.trim()
+          : null
+        const intent = typeof p.intentType === 'string' && p.intentType.trim().length > 0
+          ? p.intentType.trim()
+          : undefined
+        const bucket = typeof p.bucket === 'string' && p.bucket.trim().length > 0
+          ? p.bucket.trim()
+          : undefined
+        const brandAwareness = typeof p.brandAwareness === 'string' && p.brandAwareness.trim().length > 0
+          ? p.brandAwareness.trim()
+          : undefined
+        const region = typeof p.region === 'string' && p.region.trim().length > 0
+          ? p.region.trim()
+          : 'GLOBAL'
+        const tags = brandAwareness ? [`brand_awareness:${brandAwareness}`] : undefined
+        return {
+          companyId,
+          promptText: p.text,
+          topic: p.topic,
+          region, // Save region with prompt
+          ...(bucket && { category: bucket }),
+          ...(intent && { intent }),
+          targetPersona,
+          ...(tags && { tags }),
+          isActive: true,
+        }
+      }),
+    })
+  }
+
+  /**
+   * Generate additional prompts (for regeneration)
+   */
+  async regeneratePrompts(companyId: string): Promise<GeneratedPrompt[]> {
+    // Delete existing prompts
+    await prisma.prompt.deleteMany({ where: { companyId } })
+
+    // Generate new prompts
+    const prompts = await this.generatePrompts(companyId)
+
+    // Save to database
+    await this.savePrompts(companyId, prompts)
+
+    return prompts
+  }
+}
+
+export default new PromptService()

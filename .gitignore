@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+
+# Environment files (contain secrets)
+.env
+.env.local
+.env.*.local
+
+# Build output
+frontend/.next/
+frontend/out/
+backend/dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Prisma
+backend/prisma/*.db
+
+# Claude
+.claude/
+
+# Misc
+*.tgz
+coverage/
+
+# Reference/research files (not part of app)
+blog.html
+profound_features.txt
+profound_new/
+profound_ss/
+rank_in_ai_status/
+workaround/
