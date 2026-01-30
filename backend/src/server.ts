@@ -19,7 +19,7 @@ dotenv.config()
 const app = express()
 const PORT = process.env.PORT || 4000
 
-// Middleware - Allow all localhost ports in development
+// Middleware - CORS configuration
 app.use(cors({
   origin: function (origin, callback) {
     // Allow requests with no origin (like mobile apps or curl)
@@ -31,8 +31,18 @@ app.use(cors({
     }
 
     // Allow configured frontend URL
-    if (origin === process.env.FRONTEND_URL) {
+    const frontendUrl = process.env.FRONTEND_URL
+    if (frontendUrl && origin === frontendUrl) {
       return callback(null, true)
+    }
+
+    // In production, also allow the same host on port 80 (via Nginx)
+    if (frontendUrl) {
+      const frontendHost = new URL(frontendUrl).hostname
+      const originHost = new URL(origin).hostname
+      if (frontendHost === originHost) {
+        return callback(null, true)
+      }
     }
 
     callback(new Error('Not allowed by CORS'))
