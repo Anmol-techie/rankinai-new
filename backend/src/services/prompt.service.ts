@@ -400,7 +400,7 @@ If a prompt would NOT realistically make an AI recommend or list options, REMOVE
           { role: 'user', content: userPrompt },
         ],
         response_format: { type: 'json_object' },
-        max_completion_tokens: 5000,
+        max_completion_tokens: 12000,
         temperature: 1.0,
       })
     })
@@ -414,12 +414,47 @@ If a prompt would NOT realistically make an AI recommend or list options, REMOVE
     try {
       parsed = JSON.parse(result)
     } catch (error) {
-      const match = result.match(/\{[\s\S]*\}/)
-      if (!match) {
-        console.error('Failed to parse OpenAI response:', result)
-        throw error
+      // Try to repair truncated JSON (common when response hits token limit)
+      let repaired = result.trim()
+
+      // If it looks like a truncated array of objects, try to close it
+      // Remove trailing incomplete object (no closing brace)
+      const lastCompleteObj = repaired.lastIndexOf('}')
+      if (lastCompleteObj > 0) {
+        repaired = repaired.substring(0, lastCompleteObj + 1)
+        // Close any open arrays/objects
+        if (!repaired.endsWith(']') && !repaired.endsWith('}')) {
+          repaired += ']}'
+        } else if (repaired.includes('"prompts"') && !repaired.endsWith(']}')) {
+          repaired += ']}'
+        } else if (!repaired.endsWith(']')) {
+          repaired += ']'
+        }
+        // Ensure wrapper object is closed
+        const openBraces = (repaired.match(/\{/g) || []).length
+        const closeBraces = (repaired.match(/\}/g) || []).length
+        for (let i = 0; i < openBraces - closeBraces; i++) {
+          repaired += '}'
+        }
+        const openBrackets = (repaired.match(/\[/g) || []).length
+        const closeBrackets = (repaired.match(/\]/g) || []).length
+        for (let i = 0; i < openBrackets - closeBrackets; i++) {
+          repaired += ']'
+        }
       }
-      parsed = JSON.parse(match[0])
+
+      try {
+        parsed = JSON.parse(repaired)
+        console.log(`Repaired truncated JSON (${result.length} chars -> ${repaired.length} chars)`)
+      } catch {
+        // Last resort: extract the largest valid JSON object
+        const match = result.match(/\{[\s\S]*\}/)
+        if (!match) {
+          console.error('Failed to parse OpenAI response:', result.substring(0, 500))
+          throw error
+        }
+        parsed = JSON.parse(match[0])
+      }
     }
 
     let prompts: GeneratedPrompt[] = []
