@@ -21,32 +21,7 @@ const PORT = process.env.PORT || 4000
 
 // Middleware - CORS configuration
 app.use(cors({
-  origin: function (origin, callback) {
-    // Allow requests with no origin (like mobile apps or curl)
-    if (!origin) return callback(null, true)
-
-    // Allow all localhost and 127.0.0.1 origins in development
-    if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
-      return callback(null, true)
-    }
-
-    // Allow configured frontend URL
-    const frontendUrl = process.env.FRONTEND_URL
-    if (frontendUrl && origin === frontendUrl) {
-      return callback(null, true)
-    }
-
-    // In production, also allow the same host on port 80 (via Nginx)
-    if (frontendUrl) {
-      const frontendHost = new URL(frontendUrl).hostname
-      const originHost = new URL(origin).hostname
-      if (frontendHost === originHost) {
-        return callback(null, true)
-      }
-    }
-
-    callback(new Error('Not allowed by CORS'))
-  },
+  origin: true,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
