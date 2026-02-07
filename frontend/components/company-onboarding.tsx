@@ -20,7 +20,10 @@ interface OnboardingAnswers {
   geoFocus: string
   competitors: string
   targetRegions: string[]
+  targetLocations: string[]
 }
+
+type OnboardingStep = 'url' | 'analyzing' | 'questions' | 'personas' | 'select'
 
 // Comprehensive region/country list for autocomplete
 const ALL_REGIONS: { id: string; label: string; icon: string }[] = [
@@ -215,7 +218,7 @@ const buildTopicList = (company: any, analyzedData: any): string[] => {
 
 export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: CompanyOnboardingProps) {
   const router = useRouter()
-  const [step, setStep] = useState<'url' | 'analyzing' | 'questions' | 'personas' | 'select'>('url')
+  const [step, setStep] = useState<OnboardingStep>('url')
   const [websiteUrl, setWebsiteUrl] = useState('')
   const [companyId, setCompanyId] = useState('')
   const [companyName, setCompanyName] = useState('')
@@ -240,12 +243,45 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     geoFocus: '',
     competitors: '',
     targetRegions: ['GLOBAL'],
+    targetLocations: [],
   })
   const [runsPerPrompt, setRunsPerPrompt] = useState(3)
   const [personas, setPersonas] = useState<Persona[]>([])
   const [generatingPersonas, setGeneratingPersonas] = useState(false)
   const [generatingPrompts, setGeneratingPrompts] = useState(false)
   const [activeBucket, setActiveBucket] = useState<string>('discovery')
+  const STEP_META: { id: OnboardingStep; label: string; description: string }[] = [
+    { id: 'url', label: 'Company', description: 'Add your website' },
+    { id: 'analyzing', label: 'Analysis', description: 'We scan your site' },
+    { id: 'questions', label: 'Signals', description: 'Fine-tune inputs' },
+    { id: 'personas', label: 'Personas', description: 'Review targets' },
+    { id: 'select', label: 'Prompts', description: 'Choose what to track' },
+  ]
+  const STEP_COPY: Record<OnboardingStep, { title: string; description: string }> = {
+    url: {
+      title: 'Add your company',
+      description: 'Start with your website URL. We will analyze it and build an initial prompt set.',
+    },
+    analyzing: {
+      title: 'Analyzing your site',
+      description: 'We are extracting product signals and competitive context from your website.',
+    },
+    questions: {
+      title: `Tell us about ${companyName || 'your business'}`,
+      description: 'Refine what we found so the prompts match how your customers search.',
+    },
+    personas: {
+      title: 'Review customer personas',
+      description: 'Edit or add personas to sharpen the prompts we generate.',
+    },
+    select: {
+      title: 'Choose prompts to track',
+      description: 'Pick the prompts you want to monitor across AI platforms.',
+    },
+  }
+  const activeStepIndex = Math.max(0, STEP_META.findIndex((item) => item.id === step))
+  const progressPercent = Math.round(((activeStepIndex + 1) / STEP_META.length) * 100)
+  const activeCopy = STEP_COPY[step]
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -288,6 +324,12 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
           // Pre-fill answers from analyzed data if available
           const analyzed = company.analyzedData || {}
           const existingRegions = company.targetRegions || analyzed.brandHub?.onboardingAnswers?.targetRegions || ['GLOBAL']
+          const rawLocations = analyzed.brandHub?.locationSettings?.primaryLocations || []
+          const regionIds = new Set(ALL_REGIONS.map(region => region.id))
+          const inferredLocations = Array.isArray(rawLocations)
+            ? rawLocations.filter((location: string) => !regionIds.has(location))
+            : []
+          const existingLocations = analyzed.brandHub?.onboardingAnswers?.targetLocations || inferredLocations
           setAnswers({
             targetCustomer: company.targetCustomer || analyzed.brandHub?.onboardingAnswers?.targetCustomer || '',
             targetAudience: analyzed.targetAudience?.join(', ') || '',
@@ -295,6 +337,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
             geoFocus: analyzed.brandHub?.locationSettings?.primaryLocations?.join(', ') || '',
             competitors: company.competitors?.map((c: any) => c.name).join(', ') || '',
             targetRegions: existingRegions,
+            targetLocations: existingLocations,
           })
 
           setStep('questions')
@@ -474,7 +517,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
 
   const promptsByBucket = useMemo(() => {
     const buckets: Record<string, any[]> = {}
-    for (const p of filteredPrompts) {
+    for (const p of prompts) {
       const bucket = p.category || 'general'
       if (!buckets[bucket]) buckets[bucket] = []
       buckets[bucket].push(p)
@@ -487,7 +530,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
       return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib)
     })
     return sorted
-  }, [filteredPrompts])
+  }, [prompts])
 
   const toggleBucketAll = (bucketPrompts: any[]) => {
     const ids = bucketPrompts.map((p: any) => p.id)
@@ -551,6 +594,13 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     }
   }, [companyProfile])
 
+  const websiteDisplay = websiteUrl
+    ? websiteUrl.replace(/^https?:\/\//, '').replace(/\/$/, '')
+    : ''
+  const regionSummary = answers.targetRegions.includes('GLOBAL')
+    ? 'Global'
+    : `${answers.targetRegions.length} selected`
+
   const renderChips = (items: string[], emptyLabel: string) => {
     if (items.length === 0) {
       return <span className="text-xs text-slate-400">{emptyLabel}</span>
@@ -574,7 +624,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
 
         <div className="relative z-10 min-h-screen flex flex-col">
           <header className="border-b border-slate-200/70 bg-white/80 backdrop-blur">
-            <div className="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between">
+            <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-slate-900 flex items-center justify-center">
                   <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -596,25 +646,145 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
             </div>
           </header>
 
-          <div className="flex-1 flex items-center justify-center p-6">
-            <Card className="w-full max-w-2xl border-slate-200 bg-white text-slate-900 shadow-lg">
-              <CardHeader>
-                <CardTitle>
-                  {step === 'url' && 'Add Your Company'}
-                  {step === 'analyzing' && 'Add Your Company'}
-                  {step === 'questions' && `Tell us about ${companyName || 'your business'}`}
-                  {step === 'personas' && 'Review Customer Personas'}
-                  {step === 'select' && 'Choose Prompts to Track'}
-                </CardTitle>
-                <CardDescription className="text-slate-500">
-                  {step === 'url' && 'Enter your website URL to get started'}
-                  {step === 'analyzing' && 'Analyzing your website...'}
-                  {step === 'questions' && 'Help us generate better prompts by answering a few questions'}
-                  {step === 'personas' && 'Edit these to generate better prompts'}
-                  {step === 'select' && 'Pick the prompts you want to monitor across AI platforms'}
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
+          <div className="flex-1 flex justify-center px-6 py-10">
+            <div className="w-full max-w-6xl">
+              <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+                <aside className="space-y-4 lg:sticky lg:top-24 h-fit">
+                  <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs uppercase tracking-wide text-slate-400">Setup progress</p>
+                      <span className="text-xs text-slate-500">
+                        Step {activeStepIndex + 1} of {STEP_META.length}
+                      </span>
+                    </div>
+                    <div className="mt-3 h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-slate-900 via-slate-700 to-slate-600 transition-all"
+                        style={{ width: `${progressPercent}%` }}
+                      />
+                    </div>
+                    <div className="mt-4 space-y-3">
+                      {STEP_META.map((item, index) => {
+                        const isComplete = index < activeStepIndex
+                        const isActive = index === activeStepIndex
+                        return (
+                          <div key={item.id} className="flex items-start gap-3">
+                            <div
+                              className={`mt-0.5 h-6 w-6 rounded-full border flex items-center justify-center ${
+                                isComplete
+                                  ? 'bg-emerald-500 border-emerald-500 text-white'
+                                  : isActive
+                                  ? 'bg-slate-900 border-slate-900 text-white'
+                                  : 'bg-white border-slate-200 text-slate-400'
+                              }`}
+                            >
+                              {isComplete ? (
+                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                                </svg>
+                              ) : (
+                                <span className="text-xs font-semibold">{index + 1}</span>
+                              )}
+                            </div>
+                            <div>
+                              <p className={`text-sm font-semibold ${isActive ? 'text-slate-900' : 'text-slate-600'}`}>
+                                {item.label}
+                              </p>
+                              <p className="text-xs text-slate-400">{item.description}</p>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200/70 bg-white/70 p-5 shadow-sm">
+                    <p className="text-xs uppercase tracking-wide text-slate-400">What you will get</p>
+                    <div className="mt-3 space-y-2 text-sm text-slate-600">
+                      <div className="flex items-start gap-2">
+                        <span className="mt-1 h-2 w-2 rounded-full bg-emerald-500" />
+                        <span>Prompt set tailored to your brand and audience.</span>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <span className="mt-1 h-2 w-2 rounded-full bg-emerald-500" />
+                        <span>Baseline visibility across AI models.</span>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <span className="mt-1 h-2 w-2 rounded-full bg-emerald-500" />
+                        <span>Tracking you can refine as you learn.</span>
+                      </div>
+                    </div>
+                    <div className="mt-4 flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                      <span>Estimated time</span>
+                      <span className="font-semibold text-slate-700">2-3 minutes</span>
+                    </div>
+                  </div>
+
+                  {(websiteDisplay || companyName || promptContext) && (
+                    <div className="rounded-2xl border border-slate-200/70 bg-white/70 p-5 shadow-sm">
+                      <p className="text-xs uppercase tracking-wide text-slate-400">Company snapshot</p>
+                      <div className="mt-3 space-y-2 text-sm text-slate-600">
+                        {websiteDisplay && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-slate-400">Website</span>
+                            <span className="font-medium text-slate-700">{websiteDisplay}</span>
+                          </div>
+                        )}
+                        {companyName && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-slate-400">Company</span>
+                            <span className="font-medium text-slate-700">{companyName}</span>
+                          </div>
+                        )}
+                        {promptContext?.industry && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-slate-400">Industry</span>
+                            <span className="font-medium text-slate-700">{promptContext.industry}</span>
+                          </div>
+                        )}
+                        {promptContext?.topics?.length ? (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-slate-400">Topic signals</span>
+                            <span className="font-medium text-slate-700">{promptContext.topics.length}</span>
+                          </div>
+                        ) : null}
+                        {answers.targetRegions.length > 0 && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-slate-400">Regions</span>
+                            <span className="font-medium text-slate-700">{regionSummary}</span>
+                          </div>
+                        )}
+                        {prompts.length > 0 && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-slate-400">Prompts</span>
+                            <span className="font-medium text-slate-700">{prompts.length}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </aside>
+
+                <Card className="w-full border-slate-200/80 bg-white text-slate-900 shadow-xl">
+                  <CardHeader className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs uppercase tracking-wide text-slate-400">
+                        {STEP_META[activeStepIndex]?.label || 'Onboarding'}
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        Step {activeStepIndex + 1} of {STEP_META.length}
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      <CardTitle className="text-2xl md:text-3xl">
+                        {activeCopy.title}
+                      </CardTitle>
+                      <CardDescription className="text-slate-500 text-base leading-relaxed">
+                        {activeCopy.description}
+                      </CardDescription>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
                 {step === 'url' && (
                   <form onSubmit={handleSubmit} className="space-y-4">
                     {error && (
@@ -679,14 +849,14 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                       </div>
                     )}
 
-                    <p className="text-sm text-slate-500">
-                      Help us understand your business better. All fields are optional - we'll use AI to fill in any blanks.
-                    </p>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
+                      We auto-fill from your site. Everything is optional and editable.
+                    </div>
 
                     <div className="space-y-4">
                       <div className="space-y-2">
                         <Label htmlFor="targetCustomer" className="text-slate-700">
-                          Who is your target customer? <span className="text-slate-400 font-normal">(optional)</span>
+                          Who is your primary buyer or decision maker? <span className="text-slate-400 font-normal">(optional)</span>
                         </Label>
                         <Input
                           id="targetCustomer"
@@ -702,7 +872,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
 
                       <div className="space-y-2">
                         <Label htmlFor="targetAudience" className="text-slate-700">
-                          Who are your target customers?
+                          Which audiences should we include?
                         </Label>
                         <Input
                           id="targetAudience"
@@ -729,6 +899,14 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                       <RegionAutocomplete
                         selectedRegions={answers.targetRegions}
                         onChange={(regions) => setAnswers(prev => ({ ...prev, targetRegions: regions }))}
+                      />
+
+                      <LocationTagInput
+                        label="City-level focus"
+                        helper="Add cities or neighborhoods for drill-down prompts and rankings."
+                        placeholder="Add a city (e.g., San Francisco, London, Toronto)"
+                        value={answers.targetLocations}
+                        onChange={(locations) => setAnswers(prev => ({ ...prev, targetLocations: locations }))}
                       />
 
                       <div className="space-y-2">
@@ -933,6 +1111,10 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                       </div>
                     )}
 
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
+                      Start with 15-30 prompts for a fast baseline. You can refine the set anytime.
+                    </div>
+
                     {loadingPrompts ? (
                       <div className="text-center text-sm text-slate-500">Loading prompts...</div>
                     ) : prompts.length === 0 ? (
@@ -988,10 +1170,45 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                               }}
                             >
                               {prompts.filter((p: any) => (p.category || 'general') === activeBucket).every((p: any) => selectedPromptIds.includes(p.id))
-                                ? 'Deselect all'
-                                : 'Select all'}
+                                ? 'Deselect bucket'
+                                : 'Select bucket'}
                             </Button>
                           </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            onClick={() => selectTopNPerBucket(5)}
+                          >
+                            Top 5 per bucket
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            onClick={() => selectTopNPerBucket(10)}
+                          >
+                            Top 10 per bucket
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            onClick={selectAllPrompts}
+                          >
+                            Select all prompts
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            onClick={clearAllPrompts}
+                          >
+                            Clear selection
+                          </Button>
                         </div>
 
                         {/* Bucket filter tabs */}
@@ -1064,6 +1281,8 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
         </div>
       </div>
     </div>
+  </div>
+</div>
   )
 }
 
