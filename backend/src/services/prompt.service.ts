@@ -303,6 +303,7 @@ export class PromptService {
     const targetAudience = listFrom(analyzedData.targetAudience)
     const keyFeatures = listFrom(analyzedData.keyFeatures)
     const painPoints = listFrom(analyzedData.painPoints)
+    const targetCustomer = getString(company.targetCustomer)
 
     const userPrompt = `
 Generate exactly ${PromptService.PROMPTS_PER_TOPIC} UNIQUE, realistic prompts that real people would type into ChatGPT, Gemini, or Perplexity in 2026.
@@ -318,6 +319,7 @@ ${brandName ? `BRAND NAME (for brand-aware prompts only): ${brandName}` : ''}
 ${productName ? `PRODUCT/SERVICE (optional): ${productName}` : ''}
 INDUSTRY / CATEGORY: ${industry}
 WHAT THIS BUSINESS TYPE OFFERS: ${overview}
+${targetCustomer ? `TARGET CUSTOMER: ${targetCustomer}` : ''}
 TARGET USERS: ${targetAudience.join(', ')}
 KEY CAPABILITIES: ${keyFeatures.join(', ')}
 PAIN POINTS (use lightly): ${painPoints.join(', ')}

@@ -1505,11 +1505,17 @@ export default function AnalyticsPage() {
                             {prompt.promptText || 'Untitled prompt'}
                           </div>
                           <div className="mt-2 flex flex-wrap gap-2 text-xs">
-                            {prompt.mentionsCompany && (
-                              <span className="px-2 py-1 rounded-full bg-emerald-100 text-emerald-700">
-                                You mentioned
-                              </span>
-                            )}
+                            <span className={`px-2 py-1 rounded-full ${
+                              prompt.presenceQuality === 'PRIMARY' ? 'bg-emerald-100 text-emerald-700' :
+                              prompt.presenceQuality === 'SECONDARY' ? 'bg-blue-100 text-blue-700' :
+                              prompt.presenceQuality === 'MENTION' ? 'bg-amber-100 text-amber-700' :
+                              'bg-slate-100 text-slate-500'
+                            }`}>
+                              {prompt.presenceQuality === 'PRIMARY' ? 'Top Pick' :
+                               prompt.presenceQuality === 'SECONDARY' ? 'Recommended' :
+                               prompt.presenceQuality === 'MENTION' ? 'Weak Mention' :
+                               'Not Found'}
+                            </span>
                             {Array.isArray(prompt.competitorMentions) && prompt.competitorMentions.length > 0 && (
                               <span className="px-2 py-1 rounded-full bg-amber-100 text-amber-700">
                                 Competitors: {prompt.competitorMentions.slice(0, 2).join(', ')}

@@ -16,9 +16,10 @@ router.use(authenticate)
 // Create company and start analysis
 router.post('/', async (req: AuthRequest, res, next) => {
   try {
-    const { websiteUrl, name } = z.object({
+    const { websiteUrl, name, targetCustomer } = z.object({
       websiteUrl: z.string().url(),
       name: z.string().optional(),
+      targetCustomer: z.string().optional(),
     }).parse(req.body)
 
     // Get user's organization
@@ -38,6 +39,7 @@ router.post('/', async (req: AuthRequest, res, next) => {
         websiteUrl,
         logoUrl: buildLogoUrl(websiteUrl),
         analysisStatus: 'PROCESSING',
+        ...(targetCustomer ? { targetCustomer } : {}),
       },
     })
 
@@ -648,6 +650,7 @@ router.post('/:id/onboarding-answers', async (req: AuthRequest, res, next) => {
         geoFocus: z.string().optional(),
         competitors: z.string().optional(),
         targetRegions: z.array(z.string()).optional(),
+        targetCustomer: z.string().optional(),
       }),
     })
 
@@ -679,6 +682,7 @@ router.post('/:id/onboarding-answers', async (req: AuthRequest, res, next) => {
         useCases: answers.useCases || '',
         geoFocus: answers.geoFocus || '',
         competitors: answers.competitors || '',
+        targetCustomer: answers.targetCustomer || '',
         targetRegions,
         submittedAt: new Date().toISOString(),
       },
@@ -692,12 +696,13 @@ router.post('/:id/onboarding-answers', async (req: AuthRequest, res, next) => {
       updatedAt: new Date().toISOString(),
     }
 
-    // Update company with targetRegions
+    // Update company with targetRegions and targetCustomer
     await prisma.company.update({
       where: { id: req.params.id },
       data: {
         targetRegions,
         primaryRegion,
+        ...(answers.targetCustomer ? { targetCustomer: answers.targetCustomer } : {}),
         analyzedData: { ...analyzedData, brandHub: updatedBrandHub },
       },
     })

@@ -82,15 +82,15 @@ export function PromptDetailPanel({ companyId, promptId, onClose }: PromptDetail
   const getPresenceQualityBadge = (quality: string | null) => {
     switch (quality) {
       case 'PRIMARY':
-        return <span className="px-2 py-0.5 text-xs bg-emerald-100 text-emerald-700 rounded-full">Primary</span>
+        return <span className="px-2 py-0.5 text-xs bg-emerald-100 text-emerald-700 rounded-full font-medium">Top Pick</span>
       case 'SECONDARY':
-        return <span className="px-2 py-0.5 text-xs bg-sky-100 text-sky-700 rounded-full">Secondary</span>
+        return <span className="px-2 py-0.5 text-xs bg-blue-100 text-blue-700 rounded-full font-medium">Recommended</span>
       case 'MENTION':
-        return <span className="px-2 py-0.5 text-xs bg-amber-100 text-amber-700 rounded-full">Mention</span>
+        return <span className="px-2 py-0.5 text-xs bg-amber-100 text-amber-700 rounded-full font-medium">Weak Mention</span>
       case 'ABSENT':
-        return <span className="px-2 py-0.5 text-xs bg-slate-100 text-slate-600 rounded-full">Absent</span>
+        return <span className="px-2 py-0.5 text-xs bg-slate-100 text-slate-500 rounded-full font-medium">Not Found</span>
       default:
-        return <span className="px-2 py-0.5 text-xs bg-slate-100 text-slate-500 rounded-full">Unknown</span>
+        return <span className="px-2 py-0.5 text-xs bg-slate-100 text-slate-500 rounded-full font-medium">Not Found</span>
     }
   }
 

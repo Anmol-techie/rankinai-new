@@ -16,6 +16,51 @@ const PRESENCE_WEIGHTS: Record<PresenceQualityType, number> = {
   ABSENT: 0,
 }
 
+/**
+ * Simple concurrency limiter (like p-limit but CJS compatible)
+ */
+function pLimit(concurrency: number) {
+  let active = 0
+  const queue: Array<() => void> = []
+
+  const next = () => {
+    if (queue.length > 0 && active < concurrency) {
+      active++
+      const resolve = queue.shift()!
+      resolve()
+    }
+  }
+
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      const run = () => {
+        fn().then(resolve, reject).finally(() => {
+          active--
+          next()
+        })
+      }
+      queue.push(run)
+      next()
+    })
+  }
+}
+
+/** Read provider concurrency from env, with sensible defaults */
+function getProviderConcurrency(provider: Provider): number {
+  const envMap: Record<Provider, string> = {
+    openai: 'OPENAI_CONCURRENCY',
+    gemini: 'GEMINI_CONCURRENCY',
+    perplexity: 'PERPLEXITY_CONCURRENCY',
+  }
+  const defaults: Record<Provider, number> = {
+    openai: 5,
+    gemini: 3,
+    perplexity: 5,
+  }
+  const val = parseInt(process.env[envMap[provider]] || '', 10)
+  return Number.isFinite(val) && val > 0 ? val : defaults[provider]
+}
+
 export interface SimulationResult {
   promptId: string
   aiModel: string
@@ -866,7 +911,7 @@ IMPORTANT:
   }
 
   /**
-   * Run simulation for a single prompt across multiple models
+   * Run simulation for a single prompt across multiple models (parallel, provider-aware)
    */
   async runPromptSimulationSet(
     promptId: string,
@@ -887,79 +932,105 @@ IMPORTANT:
     const baseDelayMs = Number(process.env.SIMULATION_RETRY_DELAY_MS || 500)
     const runCount = Math.max(1, Math.floor(runsPerModel || 1))
     const timeoutMs = Number(process.env.SIMULATION_RUN_TIMEOUT_MS || 15 * 60 * 1000)
-    const timeoutMinutes = Math.ceil(timeoutMs / 60000)
     const startedAt = Date.now()
     let completedTasks = 0
     let failedTasks = 0
     const errorDetails: Array<{ promptId: string; model: string; error: string }> = []
+    let timedOut = false
 
-    const hasTimedOut = () => Date.now() - startedAt >= timeoutMs
+    const hasTimedOut = () => {
+      if (timedOut) return true
+      if (Date.now() - startedAt >= timeoutMs) {
+        timedOut = true
+        return true
+      }
+      return false
+    }
+
+    // Build task list grouped by provider (one task per model, runs are sequential within)
+    interface SimTask { model: string; provider: Provider }
+    const tasksByProvider: Record<Provider, SimTask[]> = { openai: [], gemini: [], perplexity: [] }
 
     for (const model of models) {
-      for (let runIndex = 0; runIndex < runCount; runIndex += 1) {
-        if (hasTimedOut()) {
-          if (errorDetails.length < 10) {
-            errorDetails.push({
-              promptId,
-              model,
-              error: `Timed out after ${timeoutMinutes} minutes`,
-            })
-          }
-          if (runId) {
-            await prisma.simulationRun.update({
-              where: { id: runId },
-              data: {
-                completedTasks,
-                failedTasks,
-                status: 'STALE',
-                errorDetails,
-                completedAt: new Date(),
-              },
-            }).catch(err => console.error('Failed to update run progress:', err))
-          }
-          console.warn(`[Prompt Simulation] Run ${runId || 'n/a'} timed out after ${timeoutMinutes} minutes`)
-          return
-        }
+      const provider = this.resolveProvider(model)
+      tasksByProvider[provider].push({ model, provider })
+    }
+
+    const limiters: Record<Provider, ReturnType<typeof pLimit>> = {
+      openai: pLimit(getProviderConcurrency('openai')),
+      gemini: pLimit(getProviderConcurrency('gemini')),
+      perplexity: pLimit(getProviderConcurrency('perplexity')),
+    }
+
+    const totalTasks = models.length * runCount
+    console.log(
+      `[Prompt Simulation] Starting ${totalTasks} tasks for prompt ${promptId} (${models.length} models x ${runCount} runs)`
+    )
+
+    const executeTask = async (task: SimTask): Promise<void> => {
+      for (let runIndex = 0; runIndex < runCount; runIndex++) {
+        if (hasTimedOut()) return
         try {
           const result = await this.withRetry(
-            () => this.runSimulation(promptId, model),
+            () => this.runSimulation(promptId, task.model),
             maxAttempts,
             baseDelayMs
           )
+          if (hasTimedOut()) return
           await this.saveSimulation(prompt.companyId, { ...result, runId })
-          completedTasks += 1
+          completedTasks++
+          console.log(
+            `[Prompt Simulation] Completed ${completedTasks}/${totalTasks} (${promptId} - ${task.model} #${runIndex + 1})`
+          )
         } catch (error) {
-          failedTasks += 1
+          failedTasks++
           if (errorDetails.length < 10) {
             errorDetails.push({
               promptId,
-              model,
+              model: task.model,
               error: error instanceof Error ? error.message : String(error),
             })
           }
-          console.error(`Failed to simulate prompt ${promptId}:`, error)
+          console.error(`[Prompt Simulation] Failed ${promptId} - ${task.model} #${runIndex + 1}:`, error)
         }
       }
     }
 
+    // Run all provider pools in parallel; runs within same model are sequential
+    const allProviderPromises: Promise<void>[] = []
+    for (const provider of ['openai', 'gemini', 'perplexity'] as Provider[]) {
+      const tasks = tasksByProvider[provider]
+      if (tasks.length === 0) continue
+      const limiter = limiters[provider]
+      allProviderPromises.push(
+        Promise.all(tasks.map(task => limiter(() => executeTask(task)))).then(() => {})
+      )
+    }
+
+    await Promise.all(allProviderPromises)
+
     if (runId) {
+      const finalStatus = timedOut
+        ? 'STALE'
+        : failedTasks > 0
+          ? 'COMPLETED_WITH_ERRORS'
+          : 'COMPLETED'
+
       await prisma.simulationRun.update({
         where: { id: runId },
         data: {
           completedTasks,
           failedTasks,
-          status: failedTasks > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+          status: finalStatus,
           errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
           completedAt: new Date(),
         },
       })
 
-      // Sync competitors from discovered ones after simulations complete
+      // Post-simulation tasks (non-blocking)
       competitorService.syncCompetitorsFromDiscovered(prompt.companyId).catch(err => {
         console.error('Failed to sync competitors after simulation:', err)
       })
-
-      // Auto-track top 15 discovered competitors to populate leaderboard
       leaderboardService.autoTrackTopCompetitors(prompt.companyId, 15).catch(err => {
         console.error('Failed to auto-track competitors after simulation:', err)
       })
@@ -967,7 +1038,7 @@ IMPORTANT:
   }
 
   /**
-   * Run batch simulation for all prompts
+   * Run batch simulation for all prompts (parallel, provider-aware concurrency)
    */
   async runBatchSimulation(
     companyId: string,
@@ -984,173 +1055,198 @@ IMPORTANT:
     const runCount = Math.max(1, Math.floor(runsPerPrompt))
     const timeoutMs = Number(process.env.SIMULATION_RUN_TIMEOUT_MS || 15 * 60 * 1000)
     const timeoutMinutes = Math.ceil(timeoutMs / 60000)
+    const progressBatchSize = Number(process.env.SIMULATION_PROGRESS_BATCH || 5)
     const startedAt = Date.now()
     let completedTasks = 0
     let failedTasks = 0
+    let tasksSinceLastProgress = 0
     const errorDetails: Array<{ promptId: string; model: string; error: string }> = []
     const totalTasks = prompts.length * models.length * runCount
+    let timedOut = false
 
-    const hasTimedOut = () => Date.now() - startedAt >= timeoutMs
-    const markTimedOut = async (promptId: string, model: string) => {
-      if (errorDetails.length < 10) {
-        errorDetails.push({
-          promptId,
-          model,
-          error: `Timed out after ${timeoutMinutes} minutes`,
-        })
+    const hasTimedOut = () => {
+      if (timedOut) return true
+      if (Date.now() - startedAt >= timeoutMs) {
+        timedOut = true
+        return true
       }
-      if (runId) {
-        await prisma.simulationRun.update({
-          where: { id: runId },
-          data: {
-            completedTasks,
-            failedTasks,
-            status: 'STALE',
-            errorDetails,
-            completedAt: new Date(),
-          },
-        }).catch(err => console.error('Failed to update run progress:', err))
-      }
-      console.warn(`[Batch Simulation] Run ${runId || 'n/a'} timed out after ${timeoutMinutes} minutes`)
+      return false
     }
 
-    console.log(
-      `[Batch Simulation] Starting ${totalTasks} tasks for company ${companyId} (run: ${runId}, repeats: ${runCount})`
-    )
+    // Build task list grouped by provider.
+    // Each task is a unique (promptId, model) pair. Runs for the same pair execute
+    // sequentially inside the task so the same prompt is never in-flight twice on
+    // the same model at the same time.
+    interface SimTask { promptId: string; model: string; provider: Provider }
+    const tasksByProvider: Record<Provider, SimTask[]> = { openai: [], gemini: [], perplexity: [] }
 
     for (const prompt of prompts) {
       for (const model of models) {
-        for (let runIndex = 0; runIndex < runCount; runIndex += 1) {
-          if (hasTimedOut()) {
-            await markTimedOut(prompt.id, model)
-            return
-          }
-          try {
-            const result = await this.withRetry(
-              () => this.runSimulation(prompt.id, model),
-              maxAttempts,
-              baseDelayMs
-            )
-
-            const citations = result.citations || []
-            const simulation = await prisma.simulation.create({
-              data: {
-                promptId: result.promptId,
-                companyId,
-                aiModel: result.aiModel,
-                aiProvider: result.aiProvider,
-                responseText: result.responseText,
-                responseMetadata: {
-                  citations,
-                  citationsPresent: citations.length > 0,
-                  citationsCount: citations.length,
-                  retrievalMode: citations.length > 0 ? 'citations_present' : 'unknown',
-                  retrievalProvider: result.aiProvider || 'unknown',
-                },
-                mentionsCompany: result.mentionsCompany,
-                recommendationPosition: result.recommendationPosition,
-                sentiment: result.sentiment,
-                presenceQuality: result.presenceQuality,
-                presenceWeight: result.presenceWeight,
-                mentionsCompetitors: result.mentionsCompetitors,
-                analysisData: {
-                  analysisConfidence: result.analysisConfidence,
-                  analysisMethod: result.analysisMethod,
-                  newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
-                },
-                ...(runId && { runId }),
-              },
-            })
-
-            // Process citations in background (non-blocking)
-            if (result.citations && result.citations.length > 0) {
-              citationService.processCitationsBackground(
-                simulation.id,
-                companyId,
-                result.citations.map((url, index) => ({ url, position: index + 1 }))
-              )
-            }
-
-            // Save newly discovered competitors (non-blocking) - pass simulation ID for tracking
-            if (result.newCompetitorsDiscovered && result.newCompetitorsDiscovered.length > 0) {
-              this.saveDiscoveredCompetitors(companyId, result.newCompetitorsDiscovered, simulation.id).catch(err => {
-                console.error('Failed to save discovered competitors:', err)
-              })
-            }
-
-            completedTasks += 1
-
-            // Update progress incrementally every simulation (so UI can show real progress)
-            if (runId) {
-              await prisma.simulationRun.update({
-                where: { id: runId },
-                data: {
-                  completedTasks,
-                  failedTasks,
-                },
-              }).catch(err => console.error('Failed to update run progress:', err))
-            }
-
-            console.log(
-              `[Batch Simulation] Completed ${completedTasks}/${totalTasks} (${prompt.id} - ${model} #${runIndex + 1})`
-            )
-          } catch (error) {
-            failedTasks += 1
-            if (errorDetails.length < 10) {
-              errorDetails.push({
-                promptId: prompt.id,
-                model,
-                error: error instanceof Error ? error.message : String(error),
-              })
-            }
-            console.error(`[Batch Simulation] Failed ${prompt.id} - ${model} #${runIndex + 1}:`, error)
-
-            // Update failed count incrementally too
-            if (runId) {
-              await prisma.simulationRun.update({
-                where: { id: runId },
-                data: {
-                  completedTasks,
-                  failedTasks,
-                  errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
-                },
-              }).catch(err => console.error('Failed to update run progress:', err))
-            }
-          }
-        }
+        const provider = this.resolveProvider(model)
+        tasksByProvider[provider].push({ promptId: prompt.id, model, provider })
       }
     }
 
-    // Final update with completion status
-    if (runId) {
+    // Create per-provider concurrency limiters
+    const limiters: Record<Provider, ReturnType<typeof pLimit>> = {
+      openai: pLimit(getProviderConcurrency('openai')),
+      gemini: pLimit(getProviderConcurrency('gemini')),
+      perplexity: pLimit(getProviderConcurrency('perplexity')),
+    }
+
+    console.log(
+      `[Batch Simulation] Starting: ${prompts.length} prompts x ${models.length} models x ${runCount} runs = ${totalTasks} total tasks | ` +
+      `Company: ${companyId} | Run: ${runId || 'n/a'} | ` +
+      `Concurrency: OpenAI=${getProviderConcurrency('openai')}, Gemini=${getProviderConcurrency('gemini')}, Perplexity=${getProviderConcurrency('perplexity')}`
+    )
+
+    // Flush progress to DB (batched to reduce writes)
+    const flushProgress = async (force = false) => {
+      if (!runId) return
+      if (!force && tasksSinceLastProgress < progressBatchSize) return
+      tasksSinceLastProgress = 0
       await prisma.simulationRun.update({
         where: { id: runId },
         data: {
           completedTasks,
           failedTasks,
-          status: failedTasks > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+          ...(errorDetails.length > 0 ? { errorDetails } : {}),
+        },
+      }).catch(err => console.error('Failed to update run progress:', err))
+    }
+
+    // Execute all runs for a single (prompt, model) pair sequentially
+    const executeTask = async (task: SimTask): Promise<void> => {
+      for (let runIndex = 0; runIndex < runCount; runIndex++) {
+        if (hasTimedOut()) return
+
+        try {
+          const result = await this.withRetry(
+            () => this.runSimulation(task.promptId, task.model),
+            maxAttempts,
+            baseDelayMs
+          )
+
+          if (hasTimedOut()) return
+
+          const citations = result.citations || []
+          const simulation = await prisma.simulation.create({
+            data: {
+              promptId: result.promptId,
+              companyId,
+              aiModel: result.aiModel,
+              aiProvider: result.aiProvider,
+              responseText: result.responseText,
+              responseMetadata: {
+                citations,
+                citationsPresent: citations.length > 0,
+                citationsCount: citations.length,
+                retrievalMode: citations.length > 0 ? 'citations_present' : 'unknown',
+                retrievalProvider: result.aiProvider || 'unknown',
+              },
+              mentionsCompany: result.mentionsCompany,
+              recommendationPosition: result.recommendationPosition,
+              sentiment: result.sentiment,
+              presenceQuality: result.presenceQuality,
+              presenceWeight: result.presenceWeight,
+              mentionsCompetitors: result.mentionsCompetitors,
+              analysisData: {
+                analysisConfidence: result.analysisConfidence,
+                analysisMethod: result.analysisMethod,
+                newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
+              },
+              ...(runId && { runId }),
+            },
+          })
+
+          // Process citations in background (non-blocking)
+          if (result.citations && result.citations.length > 0) {
+            citationService.processCitationsBackground(
+              simulation.id,
+              companyId,
+              result.citations.map((url, index) => ({ url, position: index + 1 }))
+            )
+          }
+
+          // Save newly discovered competitors (non-blocking)
+          if (result.newCompetitorsDiscovered && result.newCompetitorsDiscovered.length > 0) {
+            this.saveDiscoveredCompetitors(companyId, result.newCompetitorsDiscovered, simulation.id).catch(err => {
+              console.error('Failed to save discovered competitors:', err)
+            })
+          }
+
+          completedTasks++
+          tasksSinceLastProgress++
+          console.log(
+            `[Batch Simulation] Completed ${completedTasks}/${totalTasks} (${task.promptId} - ${task.model} #${runIndex + 1})`
+          )
+          await flushProgress()
+        } catch (error) {
+          failedTasks++
+          tasksSinceLastProgress++
+          if (errorDetails.length < 10) {
+            errorDetails.push({
+              promptId: task.promptId,
+              model: task.model,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+          console.error(`[Batch Simulation] Failed ${task.promptId} - ${task.model} #${runIndex + 1}:`, error)
+          await flushProgress()
+        }
+      }
+    }
+
+    // Run all provider pools in parallel - each pool has its own concurrency limit.
+    // Different (prompt, model) pairs run concurrently; runs within the same pair are sequential.
+    const allProviderPromises: Promise<void>[] = []
+    for (const provider of ['openai', 'gemini', 'perplexity'] as Provider[]) {
+      const tasks = tasksByProvider[provider]
+      if (tasks.length === 0) continue
+      const limiter = limiters[provider]
+      const poolPromises = tasks.map(task => limiter(() => executeTask(task)))
+      allProviderPromises.push(
+        Promise.all(poolPromises).then(() => {
+          console.log(`[Batch Simulation] ${provider} pool finished (${tasks.length} prompt-model pairs)`)
+        })
+      )
+    }
+
+    await Promise.all(allProviderPromises)
+
+    // Final update
+    if (runId) {
+      const finalStatus = timedOut
+        ? 'STALE'
+        : failedTasks > 0
+          ? 'COMPLETED_WITH_ERRORS'
+          : 'COMPLETED'
+
+      await prisma.simulationRun.update({
+        where: { id: runId },
+        data: {
+          completedTasks,
+          failedTasks,
+          status: finalStatus,
           errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
           completedAt: new Date(),
         },
       })
 
-      // Sync competitors from discovered ones after simulations complete
+      // Post-simulation tasks (non-blocking)
       competitorService.syncCompetitorsFromDiscovered(companyId).catch(err => {
         console.error('Failed to sync competitors after simulation:', err)
       })
-
-      // Auto-track top 15 discovered competitors to populate leaderboard
       leaderboardService.autoTrackTopCompetitors(companyId, 15).catch(err => {
         console.error('Failed to auto-track competitors after batch simulation:', err)
       })
-
-      // Run alert checks to detect new strong competitors, visibility drops, etc.
       alertService.runAllChecks(companyId).catch(err => {
         console.error('Failed to run alert checks after batch simulation:', err)
       })
     }
 
-    console.log(`[Batch Simulation] Finished run ${runId}: ${completedTasks} completed, ${failedTasks} failed`)
+    const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
+    console.log(`[Batch Simulation] Finished run ${runId}: ${completedTasks} completed, ${failedTasks} failed in ${elapsed}s`)
   }
 
   /**

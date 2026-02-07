@@ -14,6 +14,7 @@ interface CompanyOnboardingProps {
 }
 
 interface OnboardingAnswers {
+  targetCustomer: string
   targetAudience: string
   useCases: string
   geoFocus: string
@@ -233,6 +234,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
 
   // New state for questions and personas
   const [answers, setAnswers] = useState<OnboardingAnswers>({
+    targetCustomer: '',
     targetAudience: '',
     useCases: '',
     geoFocus: '',
@@ -243,6 +245,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
   const [personas, setPersonas] = useState<Persona[]>([])
   const [generatingPersonas, setGeneratingPersonas] = useState(false)
   const [generatingPrompts, setGeneratingPrompts] = useState(false)
+  const [activeBucket, setActiveBucket] = useState<string>('discovery')
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -286,6 +289,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
           const analyzed = company.analyzedData || {}
           const existingRegions = company.targetRegions || analyzed.brandHub?.onboardingAnswers?.targetRegions || ['GLOBAL']
           setAnswers({
+            targetCustomer: company.targetCustomer || analyzed.brandHub?.onboardingAnswers?.targetCustomer || '',
             targetAudience: analyzed.targetAudience?.join(', ') || '',
             useCases: analyzed.painPoints?.join(', ') || '',
             geoFocus: analyzed.brandHub?.locationSettings?.primaryLocations?.join(', ') || '',
@@ -314,7 +318,19 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
       const response = await api.get(`/prompts/company/${id}?includeInactive=true`)
       const promptList = Array.isArray(response.data.prompts) ? response.data.prompts : []
       setPrompts(promptList)
-      setSelectedPromptIds(promptList.map((prompt: any) => prompt.id))
+
+      // Pre-select 10 per bucket
+      const buckets: Record<string, any[]> = {}
+      for (const p of promptList) {
+        const bucket = p.category || 'general'
+        if (!buckets[bucket]) buckets[bucket] = []
+        buckets[bucket].push(p)
+      }
+      const preSelected: string[] = []
+      for (const ids of Object.values(buckets)) {
+        preSelected.push(...ids.slice(0, 10).map((p: any) => p.id))
+      }
+      setSelectedPromptIds(preSelected)
     } catch (err: any) {
       setError(err.response?.data?.message || 'Failed to load prompts')
     } finally {
@@ -448,6 +464,48 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
       ? prompt.promptText?.toLowerCase().includes(searchQuery.toLowerCase())
       : true
   )
+
+  const BUCKET_META: Record<string, { label: string; color: string; bg: string; border: string }> = {
+    discovery: { label: 'Discovery', color: 'text-blue-700', bg: 'bg-blue-50', border: 'border-blue-200' },
+    comparison: { label: 'Comparison', color: 'text-amber-700', bg: 'bg-amber-50', border: 'border-amber-200' },
+    trust_validation: { label: 'Trust & Validation', color: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200' },
+    general: { label: 'General', color: 'text-slate-700', bg: 'bg-slate-50', border: 'border-slate-200' },
+  }
+
+  const promptsByBucket = useMemo(() => {
+    const buckets: Record<string, any[]> = {}
+    for (const p of filteredPrompts) {
+      const bucket = p.category || 'general'
+      if (!buckets[bucket]) buckets[bucket] = []
+      buckets[bucket].push(p)
+    }
+    // Sort: discovery, comparison, trust_validation, then any others
+    const order = ['discovery', 'comparison', 'trust_validation']
+    const sorted = Object.entries(buckets).sort(([a], [b]) => {
+      const ia = order.indexOf(a)
+      const ib = order.indexOf(b)
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib)
+    })
+    return sorted
+  }, [filteredPrompts])
+
+  const toggleBucketAll = (bucketPrompts: any[]) => {
+    const ids = bucketPrompts.map((p: any) => p.id)
+    const allSelected = ids.every(id => selectedPromptIds.includes(id))
+    if (allSelected) {
+      setSelectedPromptIds(prev => prev.filter(id => !ids.includes(id)))
+    } else {
+      setSelectedPromptIds(prev => [...new Set([...prev, ...ids])])
+    }
+  }
+
+  const selectTopNPerBucket = (n: number) => {
+    const selected: string[] = []
+    for (const [, bucketPrompts] of promptsByBucket) {
+      selected.push(...bucketPrompts.slice(0, n).map((p: any) => p.id))
+    }
+    setSelectedPromptIds(selected)
+  }
 
   const promptContext = useMemo(() => {
     if (!companyProfile) return null
@@ -626,6 +684,22 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                     </p>
 
                     <div className="space-y-4">
+                      <div className="space-y-2">
+                        <Label htmlFor="targetCustomer" className="text-slate-700">
+                          Who is your target customer? <span className="text-slate-400 font-normal">(optional)</span>
+                        </Label>
+                        <Input
+                          id="targetCustomer"
+                          placeholder="e.g., SMB SaaS founders, Enterprise CTOs, E-commerce store owners"
+                          value={answers.targetCustomer}
+                          onChange={(e) => setAnswers(prev => ({ ...prev, targetCustomer: e.target.value }))}
+                          className="border-slate-200 bg-white text-slate-900 placeholder:text-slate-400"
+                        />
+                        <p className="text-xs text-slate-500">
+                          This helps us tailor AI prompts to match how your customers search.
+                        </p>
+                      </div>
+
                       <div className="space-y-2">
                         <Label htmlFor="targetAudience" className="text-slate-700">
                           Who are your target customers?
@@ -902,25 +976,44 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                         </div>
 
                         <div className="flex items-center justify-between text-sm text-slate-500">
-                          <span>{selectedPromptIds.length} of {prompts.length} selected</span>
+                          <span>{selectedPromptIds.length} of {prompts.length} total selected</span>
                           <div className="flex items-center gap-2">
                             <Button
                               variant="outline"
                               size="sm"
                               className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                              onClick={selectAllPrompts}
+                              onClick={() => {
+                                const bucketPrompts = prompts.filter((p: any) => (p.category || 'general') === activeBucket)
+                                toggleBucketAll(bucketPrompts)
+                              }}
                             >
-                              Select all
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                              onClick={clearAllPrompts}
-                            >
-                              Clear
+                              {prompts.filter((p: any) => (p.category || 'general') === activeBucket).every((p: any) => selectedPromptIds.includes(p.id))
+                                ? 'Deselect all'
+                                : 'Select all'}
                             </Button>
                           </div>
+                        </div>
+
+                        {/* Bucket filter tabs */}
+                        <div className="flex items-center gap-2">
+                          {(['discovery', 'comparison', 'trust_validation'] as const).map((bucket) => {
+                            const meta = BUCKET_META[bucket]
+                            const isActive = activeBucket === bucket
+                            return (
+                              <button
+                                key={bucket}
+                                type="button"
+                                onClick={() => setActiveBucket(bucket)}
+                                className={`px-4 py-1.5 rounded-full text-sm font-medium transition-all ${
+                                  isActive
+                                    ? `${meta.bg} ${meta.color} border ${meta.border}`
+                                    : 'bg-white text-slate-500 border border-slate-200 hover:border-slate-300'
+                                }`}
+                              >
+                                {meta.label}
+                              </button>
+                            )
+                          })}
                         </div>
 
                         <Input
@@ -931,25 +1024,27 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                         />
 
                         <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
-                          {filteredPrompts.map((prompt) => (
-                            <label
-                              key={prompt.id}
-                              className="flex items-start gap-3 p-3 text-sm cursor-pointer hover:bg-slate-50"
-                            >
-                              <input
-                                type="checkbox"
-                                className="mt-1 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-400"
-                                checked={selectedPromptIds.includes(prompt.id)}
-                                onChange={() => togglePrompt(prompt.id)}
-                              />
-                              <div>
-                                <p className="text-slate-700">{prompt.promptText}</p>
-                                <p className="text-xs text-slate-400 mt-1">
-                                  {prompt.category || 'general'} • Persona: {prompt.targetPersona || 'General User'}
-                                </p>
-                              </div>
-                            </label>
-                          ))}
+                          {filteredPrompts
+                            .filter((p: any) => (p.category || 'general') === activeBucket)
+                            .map((prompt: any) => (
+                              <label
+                                key={prompt.id}
+                                className="flex items-start gap-3 p-3 text-sm cursor-pointer hover:bg-slate-50"
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="mt-1 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-400"
+                                  checked={selectedPromptIds.includes(prompt.id)}
+                                  onChange={() => togglePrompt(prompt.id)}
+                                />
+                                <div>
+                                  <p className="text-slate-700">{prompt.promptText}</p>
+                                  <p className="text-xs text-slate-400 mt-1">
+                                    Persona: {prompt.targetPersona || 'General User'}
+                                  </p>
+                                </div>
+                              </label>
+                            ))}
                         </div>
 
                         <Button

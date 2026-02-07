@@ -65,6 +65,7 @@ model Company {
   industry           String?
   targetRegions      String[]       @default(["GLOBAL"]) // Regions to track: GLOBAL, US, UK, INDIA, EUROPE, etc.
   primaryRegion      String         @default("GLOBAL")    // Primary region for this company
+  targetCustomer     String?        @db.Text              // Optional: who is the target customer (e.g. "SMB SaaS founders", "enterprise CTOs")
   rawScrapedContent  Json?
   analyzedData       Json?
   marketAnalysis     Json?

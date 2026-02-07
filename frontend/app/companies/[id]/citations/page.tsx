@@ -504,11 +504,15 @@ export default function CitationsPage() {
                           </div>
 
                           <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex-shrink-0 ${
-                            answer.mentionsCompany
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-slate-100 text-slate-500'
+                            answer.presenceQuality === 'PRIMARY' ? 'bg-emerald-100 text-emerald-700' :
+                            answer.presenceQuality === 'SECONDARY' ? 'bg-blue-100 text-blue-700' :
+                            answer.presenceQuality === 'MENTION' ? 'bg-amber-100 text-amber-700' :
+                            'bg-slate-100 text-slate-500'
                           }`}>
-                            {answer.mentionsCompany ? 'Mentioned' : 'Not mentioned'}
+                            {answer.presenceQuality === 'PRIMARY' ? 'Top Pick' :
+                             answer.presenceQuality === 'SECONDARY' ? 'Recommended' :
+                             answer.presenceQuality === 'MENTION' ? 'Weak Mention' :
+                             'Not Found'}
                           </span>
 
                           <div className="flex-shrink-0 w-12 text-center">

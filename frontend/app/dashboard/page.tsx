@@ -107,28 +107,7 @@ export default function DashboardPage() {
         setTimeout(() => pollRunProgress(runningRun.id), 2000)
       }
 
-      if (!sovResponse.data || sovResponse.data.totalSimulations === 0) {
-        try {
-          const initialMetricsResponse = await api.get(`/companies/${selectedCompany.id}/initial-metrics`)
-          const metrics = initialMetricsResponse.data.metrics
-
-          setSovMetrics({
-            shareOfVoice: metrics.shareOfVoice,
-            companyMentions: metrics.estimatedMentions,
-            totalSimulations: metrics.totalEstimatedQueries,
-            firstPositionRate: metrics.shareOfVoice * 0.6,
-            firstPositions: Math.round(metrics.estimatedMentions * 0.6),
-            periodDays: 7,
-            isEstimated: true,
-            marketPosition: metrics.marketPosition,
-          })
-        } catch (err) {
-          console.error('Failed to load initial metrics:', err)
-          setSovMetrics(sovResponse.data)
-        }
-      } else {
-        setSovMetrics(sovResponse.data)
-      }
+      setSovMetrics(sovResponse.data)
 
       setRecentSimulations(simsResponse.data.simulations || [])
       setRunHistory(runsResponse.data.runs || [])
@@ -222,7 +201,7 @@ export default function DashboardPage() {
   }
 
   const avgPosition = useMemo(() => {
-    if (!sovMetrics) return '—'
+    if (!sovMetrics || !sovMetrics.totalSimulations) return '—'
     return (1 + Math.max(0, 100 - sovMetrics.firstPositionRate) / 40).toFixed(1)
   }, [sovMetrics])
 
@@ -573,11 +552,15 @@ export default function DashboardPage() {
                                   {sim.prompt?.promptText}
                                 </h3>
                                 <span className={`shrink-0 inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wide border ${
-                                  sim.mentionsCompany
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                  sim.presenceQuality === 'PRIMARY' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                                  sim.presenceQuality === 'SECONDARY' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                                  sim.presenceQuality === 'MENTION' ? 'bg-amber-50 text-amber-700 border-amber-200' :
+                                  'bg-slate-100 text-slate-500 border-slate-200'
                                 }`}>
-                                  {sim.mentionsCompany ? 'Mentioned' : 'Not mentioned'}
+                                  {sim.presenceQuality === 'PRIMARY' ? 'Top Pick' :
+                                   sim.presenceQuality === 'SECONDARY' ? 'Recommended' :
+                                   sim.presenceQuality === 'MENTION' ? 'Weak Mention' :
+                                   'Not Found'}
                                 </span>
                               </div>
 

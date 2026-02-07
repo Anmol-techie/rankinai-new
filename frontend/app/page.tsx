@@ -130,14 +130,22 @@ export default function Home() {
                       <div className="space-y-3">
                         {[
                           { prompt: "What's the best AI analytics platform for...", mentioned: true, pos: "1st" },
-                          { prompt: "Compare analytics tools for B2B SaaS...", mentioned: true, pos: "2nd" },
-                          { prompt: "How do I track product metrics without...", mentioned: false, pos: "-" },
+                          { prompt: "Compare analytics tools for B2B SaaS...", quality: "PRIMARY", pos: "2nd" },
+                          { prompt: "How do I track product metrics without...", quality: "ABSENT", pos: "-" },
                         ].map((sim, i) => (
                           <div key={i} className="flex items-center justify-between p-3 rounded-lg border border-border bg-muted/30">
                             <div className="flex-1 text-sm">{sim.prompt}</div>
                             <div className="flex items-center gap-3">
-                              <span className={`px-2 py-1 text-xs rounded ${sim.mentioned ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>
-                                {sim.mentioned ? '✓ Mentioned' : 'Not mentioned'}
+                              <span className={`px-2 py-1 text-xs rounded-full font-medium ${
+                                sim.quality === 'PRIMARY' ? 'bg-emerald-100 text-emerald-700' :
+                                sim.quality === 'SECONDARY' ? 'bg-blue-100 text-blue-700' :
+                                sim.quality === 'MENTION' ? 'bg-amber-100 text-amber-700' :
+                                'bg-muted text-muted-foreground'
+                              }`}>
+                                {sim.quality === 'PRIMARY' ? 'Top Pick' :
+                                 sim.quality === 'SECONDARY' ? 'Recommended' :
+                                 sim.quality === 'MENTION' ? 'Weak Mention' :
+                                 'Not Found'}
                               </span>
                               <span className="text-sm font-medium w-8 text-center">{sim.pos}</span>
                             </div>

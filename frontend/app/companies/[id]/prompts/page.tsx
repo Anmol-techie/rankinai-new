@@ -1221,11 +1221,17 @@ export default function PromptsPage() {
                                               </span>
                                             </div>
                                             <div className="flex items-center gap-2">
-                                              {sim.mentionsCompany && (
-                                                <span className="px-2 py-0.5 text-xs bg-emerald-100 text-emerald-700 rounded-full">
-                                                  Mentioned
-                                                </span>
-                                              )}
+                                              <span className={`px-2 py-0.5 text-xs rounded-full ${
+                                                sim.presenceQuality === 'PRIMARY' ? 'bg-emerald-100 text-emerald-700' :
+                                                sim.presenceQuality === 'SECONDARY' ? 'bg-blue-100 text-blue-700' :
+                                                sim.presenceQuality === 'MENTION' ? 'bg-amber-100 text-amber-700' :
+                                                'bg-slate-100 text-slate-500'
+                                              }`}>
+                                                {sim.presenceQuality === 'PRIMARY' ? 'Top Pick' :
+                                                 sim.presenceQuality === 'SECONDARY' ? 'Recommended' :
+                                                 sim.presenceQuality === 'MENTION' ? 'Weak Mention' :
+                                                 'Not Found'}
+                                              </span>
                                               {hasCitations ? (
                                                 <span className="px-2 py-0.5 text-xs bg-sky-100 text-sky-700 rounded-full">
                                                   Citations
@@ -1247,16 +1253,6 @@ export default function PromptsPage() {
                                                   'bg-slate-100 text-slate-700'
                                                 }`}>
                                                   {sim.sentiment}
-                                                </span>
-                                              )}
-                                              {sim.presenceQuality && (
-                                                <span className={`px-2 py-0.5 text-xs rounded-full ${
-                                                  sim.presenceQuality === 'PRIMARY' ? 'bg-emerald-100 text-emerald-700' :
-                                                  sim.presenceQuality === 'SECONDARY' ? 'bg-sky-100 text-sky-700' :
-                                                  sim.presenceQuality === 'MENTION' ? 'bg-amber-100 text-amber-700' :
-                                                  'bg-slate-100 text-slate-600'
-                                                }`}>
-                                                  {sim.presenceQuality}
                                                 </span>
                                               )}
                                             </div>
