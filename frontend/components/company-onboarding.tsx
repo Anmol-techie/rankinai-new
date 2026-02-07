@@ -754,6 +754,12 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                             <span className="font-medium text-slate-700">{regionSummary}</span>
                           </div>
                         )}
+                        {answers.targetLocations.length > 0 && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-slate-400">Cities</span>
+                            <span className="font-medium text-slate-700">{answers.targetLocations.length}</span>
+                          </div>
+                        )}
                         {prompts.length > 0 && (
                           <div className="flex items-center justify-between gap-3">
                             <span className="text-slate-400">Prompts</span>
@@ -1397,7 +1403,7 @@ function RegionAutocomplete({
   return (
     <div className="space-y-3">
       <Label className="text-slate-700">
-        Which regions do you want to track? <span className="text-slate-400 font-normal">(Type to search)</span>
+        Which regions or countries do you want to track? <span className="text-slate-400 font-normal">(Type to search)</span>
       </Label>
 
       <div className="relative">
@@ -1483,8 +1489,114 @@ function RegionAutocomplete({
       </div>
 
       <p className="text-xs text-slate-500">
-        Type to search countries and regions. Select "Global" for worldwide reach.
+        Type to search countries and regions. Select "Global" for worldwide reach. Add cities below for drill-down.
       </p>
+    </div>
+  )
+}
+
+function LocationTagInput({
+  label,
+  helper,
+  placeholder,
+  value,
+  onChange,
+}: {
+  label: string
+  helper: string
+  placeholder: string
+  value: string[]
+  onChange: (locations: string[]) => void
+}) {
+  const [inputValue, setInputValue] = useState('')
+
+  const addLocations = useCallback((rawValue: string) => {
+    const parts = rawValue
+      .split(/[\n,]+/)
+      .map(part => part.trim())
+      .filter(Boolean)
+    if (parts.length === 0) return
+
+    const existing = new Set(value.map(item => item.toLowerCase()))
+    const next = [...value]
+    for (const part of parts) {
+      const normalized = part.toLowerCase()
+      if (!existing.has(normalized)) {
+        existing.add(normalized)
+        next.push(part)
+      }
+    }
+    onChange(next)
+  }, [value, onChange])
+
+  const removeLocation = useCallback((index: number) => {
+    const next = value.filter((_, i) => i !== index)
+    onChange(next)
+  }, [value, onChange])
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter' || event.key === ',') {
+      event.preventDefault()
+      if (inputValue.trim()) {
+        addLocations(inputValue)
+        setInputValue('')
+      }
+    } else if (event.key === 'Backspace' && !inputValue && value.length > 0) {
+      removeLocation(value.length - 1)
+    }
+  }
+
+  const handleBlur = () => {
+    if (inputValue.trim()) {
+      addLocations(inputValue)
+      setInputValue('')
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <Label className="text-slate-700">
+        {label} <span className="text-slate-400 font-normal">(optional)</span>
+      </Label>
+      <div
+        className="flex flex-wrap items-center gap-2 min-h-[48px] px-3 py-2 rounded-lg border border-slate-200 bg-white focus-within:border-slate-900 focus-within:ring-1 focus-within:ring-slate-900 transition-all cursor-text"
+        onClick={() => {
+          const input = document.getElementById('location-input')
+          if (input instanceof HTMLInputElement) input.focus()
+        }}
+      >
+        {value.map((location, index) => (
+          <span
+            key={`${location}-${index}`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-sm text-slate-700 font-medium"
+          >
+            {location}
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation()
+                removeLocation(index)
+              }}
+              className="ml-0.5 w-4 h-4 rounded-full flex items-center justify-center hover:bg-slate-200 transition-colors text-slate-400 hover:text-slate-600"
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </span>
+        ))}
+        <input
+          id="location-input"
+          type="text"
+          value={inputValue}
+          onChange={(event) => setInputValue(event.target.value)}
+          onKeyDown={handleKeyDown}
+          onBlur={handleBlur}
+          placeholder={value.length === 0 ? placeholder : 'Add another city...'}
+          className="flex-1 min-w-[160px] outline-none bg-transparent text-sm text-slate-700 placeholder:text-slate-400"
+        />
+      </div>
+      <p className="text-xs text-slate-500">{helper}</p>
     </div>
   )
 }

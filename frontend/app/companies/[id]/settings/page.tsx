@@ -36,7 +36,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <AppShell companyId={companyId} companyName={company?.name}>
+    <AppShell companyId={companyId} companyName={company?.name} companyLogoUrl={company?.logoUrl}>
       <PageHeader
         badge="Settings"
         title="Company Settings"

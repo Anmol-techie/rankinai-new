@@ -387,9 +387,22 @@ export default function DashboardPage() {
               </span>
             </div>
 
-            <h1 className="text-5xl md:text-6xl font-bold tracking-tight mb-2 text-transparent bg-clip-text bg-gradient-to-r from-slate-900 via-slate-800 to-slate-600 drop-shadow-sm">
-              {selectedCompany?.name || 'Your Company'}
-            </h1>
+            <div className="flex items-center gap-4 mb-2">
+              {selectedCompany?.logoUrl ? (
+                <img
+                  src={selectedCompany.logoUrl}
+                  alt={selectedCompany.name}
+                  className="w-16 h-16 md:w-20 md:h-20 rounded-2xl object-contain bg-white border border-slate-200 p-2 shadow-lg"
+                  onError={(e) => {
+                    const img = e.target as HTMLImageElement
+                    img.style.display = 'none'
+                  }}
+                />
+              ) : null}
+              <h1 className="text-5xl md:text-6xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-slate-900 via-slate-800 to-slate-600 drop-shadow-sm">
+                {selectedCompany?.name || 'Your Company'}
+              </h1>
+            </div>
 
             <a
               href={selectedCompany?.websiteUrl || '#'}
@@ -417,13 +430,28 @@ export default function DashboardPage() {
                   whileTap={{ scale: 0.95 }}
                   onClick={() => setSelectedCompany(company)}
                   className={`
-                    px-4 py-2 pr-8 rounded-xl text-xs font-semibold transition-all duration-300 border backdrop-blur-md shadow-sm
+                    flex items-center gap-2 px-3 py-2 pr-8 rounded-xl text-xs font-semibold transition-all duration-300 border backdrop-blur-md shadow-sm
                     ${selectedCompany?.id === company.id
                       ? 'bg-slate-900 text-white border-slate-900 shadow-lg shadow-slate-900/20'
                       : 'bg-white/50 text-slate-600 border-white/60 hover:bg-white hover:border-blue-200 hover:text-blue-600 hover:shadow-md'
                     }
                   `}
                 >
+                  {company.logoUrl ? (
+                    <img
+                      src={company.logoUrl}
+                      alt={company.name}
+                      className="w-5 h-5 rounded object-contain"
+                      onError={(e) => {
+                        const img = e.target as HTMLImageElement
+                        img.style.display = 'none'
+                      }}
+                    />
+                  ) : (
+                    <span className="w-5 h-5 rounded bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white text-[9px] font-bold">
+                      {company.name.substring(0, 2).toUpperCase()}
+                    </span>
+                  )}
                   {company.name}
                 </motion.button>
                 <button

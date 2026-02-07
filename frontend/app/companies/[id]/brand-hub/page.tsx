@@ -233,7 +233,7 @@ export default function BrandHubPage() {
   }
 
   return (
-    <AppShell companyId={companyId} companyName={company?.name}>
+    <AppShell companyId={companyId} companyName={company?.name} companyLogoUrl={company?.logoUrl}>
       <PageHeader
         badge="Brand Hub"
         title={`${company?.name} Profile`}

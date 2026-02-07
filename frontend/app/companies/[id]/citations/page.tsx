@@ -188,7 +188,7 @@ export default function CitationsPage() {
   }
 
   return (
-    <AppShell companyId={companyId} companyName={company?.name}>
+    <AppShell companyId={companyId} companyName={company?.name} companyLogoUrl={company?.logoUrl}>
       <PageHeader
         badge="Citations"
         title={`${company?.name || 'Your Brand'} citation coverage`}

@@ -253,7 +253,7 @@ export default function LeaderboardPage() {
   const tier = getRankTier(yourRank)
 
   return (
-    <AppShell companyId={companyId} companyName={company?.name}>
+    <AppShell companyId={companyId} companyName={company?.name} companyLogoUrl={company?.logoUrl}>
       <PageHeader
         badge="Leaderboard"
         title={`${company?.name || 'Your Brand'} leaderboard`}

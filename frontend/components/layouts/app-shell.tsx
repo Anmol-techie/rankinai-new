@@ -23,6 +23,7 @@ interface AppShellProps {
   children: ReactNode
   companyId?: string
   companyName?: string
+  companyLogoUrl?: string | null
   onRunSimulations?: () => void
   runningSimulation?: { completedTasks: number; totalTasks: number } | null
 }
@@ -31,6 +32,7 @@ export function AppShell({
   children,
   companyId,
   companyName,
+  companyLogoUrl,
   onRunSimulations,
   runningSimulation,
 }: AppShellProps) {
@@ -79,6 +81,36 @@ export function AppShell({
             <span className="font-bold text-slate-900 text-base tracking-tight">RankInAI</span>
           </Link>
         </div>
+
+        {/* Company Info */}
+        {companyName && (
+          <div className="px-4 py-3 border-b border-slate-100">
+            <div className="flex items-center gap-3">
+              {companyLogoUrl ? (
+                <img
+                  src={companyLogoUrl}
+                  alt={companyName}
+                  className="w-10 h-10 rounded-xl object-contain bg-white border border-slate-200 p-1"
+                  onError={(e) => {
+                    const img = e.target as HTMLImageElement
+                    img.style.display = 'none'
+                    const fallback = img.nextElementSibling as HTMLElement
+                    if (fallback) fallback.style.display = 'flex'
+                  }}
+                />
+              ) : null}
+              <div
+                className={`w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 items-center justify-center text-white font-bold text-sm ${companyLogoUrl ? 'hidden' : 'flex'}`}
+              >
+                {companyName.substring(0, 2).toUpperCase()}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-slate-900 truncate">{companyName}</p>
+                <p className="text-xs text-slate-500">Current company</p>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Navigation Items */}
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">

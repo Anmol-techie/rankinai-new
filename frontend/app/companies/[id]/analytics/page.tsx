@@ -560,7 +560,7 @@ export default function AnalyticsPage() {
   }
 
   return (
-    <AppShell companyId={companyId} companyName={company?.name}>
+    <AppShell companyId={companyId} companyName={company?.name} companyLogoUrl={company?.logoUrl}>
       <PageHeader
         badge="Visibility"
         title={`${company?.name || 'Brand'} visibility`}
