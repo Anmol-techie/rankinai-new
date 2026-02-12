@@ -1,5 +1,7 @@
 import prisma from '../lib/db'
 
+const isDiscoveryCategory = (category?: string | null) => (category || '').toLowerCase() === 'discovery'
+
 interface CompetitorRanking {
   competitorId: string | null
   competitorName: string
@@ -68,6 +70,7 @@ export class LeaderboardService {
     const [simulations, competitors, company, previousSnapshot, allSnapshots, achievements] = await Promise.all([
       prisma.simulation.findMany({
         where: { companyId },
+        include: { prompt: { select: { category: true } } },
         orderBy: { createdAt: 'desc' },
         take: 1000,
       }),
@@ -95,7 +98,8 @@ export class LeaderboardService {
     }
 
     // Calculate current rankings
-    const rankings = this.calculateRankings(simulations, competitors, company.name)
+    const discoverySimulations = simulations.filter(sim => isDiscoveryCategory(sim.prompt?.category))
+    const rankings = this.calculateRankings(discoverySimulations, competitors, company.name)
 
     // Find your position
     const yourPosition = rankings.find(r => r.isYou) || null
@@ -758,15 +762,17 @@ export class LeaderboardService {
   }> {
     const simulations = await prisma.simulation.findMany({
       where: { companyId },
-      include: { prompt: true },
+      include: { prompt: { select: { topic: true, category: true } } },
       orderBy: { createdAt: 'desc' },
     })
 
-    const total = simulations.filter(s => s.recommendationPosition === 1).length
+    const discoverySimulations = simulations.filter(s => isDiscoveryCategory(s.prompt?.category))
+
+    const total = discoverySimulations.filter(s => s.recommendationPosition === 1).length
 
     // By topic
     const topicMap = new Map<string, { wins: number; total: number }>()
-    simulations.forEach(s => {
+    discoverySimulations.forEach(s => {
       const topic = s.prompt.topic || 'General'
       if (!topicMap.has(topic)) {
         topicMap.set(topic, { wins: 0, total: 0 })
@@ -782,7 +788,7 @@ export class LeaderboardService {
 
     // By platform/provider
     const platformMap = new Map<string, { wins: number; total: number }>()
-    simulations.forEach(s => {
+    discoverySimulations.forEach(s => {
       const platform = s.aiProvider
       if (!platformMap.has(platform)) {
         platformMap.set(platform, { wins: 0, total: 0 })
@@ -798,7 +804,7 @@ export class LeaderboardService {
 
     // Weekly trend
     const weeklyMap = new Map<number, number>()
-    simulations.forEach(s => {
+    discoverySimulations.forEach(s => {
       const week = this.getISOWeek(s.createdAt)
       if (!weeklyMap.has(week)) {
         weeklyMap.set(week, 0)
@@ -828,7 +834,10 @@ export class LeaderboardService {
   }>> {
     const simulations = await prisma.simulation.findMany({
       where: { companyId },
+      include: { prompt: { select: { category: true } } },
     })
+
+    const comparisonSimulations = simulations.filter(sim => (sim.prompt?.category || '').toLowerCase() === 'comparison')
 
     const competitors = await prisma.competitor.findMany({
       where: { companyId },
@@ -841,7 +850,7 @@ export class LeaderboardService {
       h2h.set(c.name, { yourWins: 0, theirWins: 0, ties: 0, total: 0 })
     })
 
-    simulations.forEach(sim => {
+    comparisonSimulations.forEach(sim => {
       const mentionsCompetitors = sim.mentionsCompetitors as any[] || []
       const yourPosition = sim.recommendationPosition
 

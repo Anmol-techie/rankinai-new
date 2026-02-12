@@ -5,25 +5,33 @@ import { authenticate, AuthRequest } from '../middleware/auth.middleware'
 import geoRankingService from '../services/geo-ranking.service'
 
 // =============================================================================
-// Scoring Constants (Project Beacon Spec)
+// Category helpers (visibility = discovery only; sentiment = comparison + trust)
 // =============================================================================
-const BUCKET_WEIGHTS: Record<string, number> = {
-  discovery: 1.0,
-  comparison: 1.2,
-  trust_validation: 1.5,
+const normalizeCategory = (category: string | null | undefined) =>
+  (category || '').toLowerCase()
+
+function isDiscoveryCategory(category: string | null | undefined): boolean {
+  return normalizeCategory(category) === 'discovery'
 }
 
-function getBucketWeight(category: string | null | undefined): number {
-  if (!category) return 1.0
-  return BUCKET_WEIGHTS[category.toLowerCase()] ?? 1.0
+function isComparisonCategory(category: string | null | undefined): boolean {
+  return normalizeCategory(category) === 'comparison'
 }
 
-function isBrandAgnostic(tags: string[]): boolean {
-  return tags.some(t => t === 'brand_awareness:unknown')
+function isTrustCategory(category: string | null | undefined): boolean {
+  return normalizeCategory(category) === 'trust_validation'
 }
 
-function isBrandAware(tags: string[]): boolean {
-  return tags.some(t => t === 'brand_awareness:known')
+function isSentimentCategory(category: string | null | undefined): boolean {
+  return isComparisonCategory(category) || isTrustCategory(category)
+}
+
+function isDiscoverySimulation(sim: { prompt?: { category?: string | null } }): boolean {
+  return isDiscoveryCategory(sim.prompt?.category)
+}
+
+function isSentimentSimulation(sim: { prompt?: { category?: string | null } }): boolean {
+  return isSentimentCategory(sim.prompt?.category)
 }
 
 /** Presence quality to 0-1 scale */
@@ -349,11 +357,15 @@ router.get('/company/:companyId/sov', async (req: AuthRequest, res, next) => {
         companyId: req.params.companyId,
         createdAt: { gte: startDate },
       },
+      include: {
+        prompt: { select: { category: true } },
+      },
     })
 
-    const totalSimulations = simulations.length
-    const companyMentions = simulations.filter(s => s.mentionsCompany).length
-    const firstPositions = simulations.filter(s => s.recommendationPosition === 1).length
+    const discoverySimulations = simulations.filter(isDiscoverySimulation)
+    const totalSimulations = discoverySimulations.length
+    const companyMentions = discoverySimulations.filter(s => s.mentionsCompany).length
+    const firstPositions = discoverySimulations.filter(s => s.recommendationPosition === 1).length
 
     const shareOfVoice = totalSimulations > 0
       ? (companyMentions / totalSimulations) * 100
@@ -389,13 +401,16 @@ router.get('/company/:companyId/sov/history', async (req: AuthRequest, res, next
         companyId: req.params.companyId,
         createdAt: { gte: startDate },
       },
+      include: {
+        prompt: { select: { category: true } },
+      },
       orderBy: { createdAt: 'asc' },
     })
 
     // Group by day
     const dailyMetrics = new Map<string, any>()
 
-    simulations.forEach(sim => {
+    simulations.filter(isDiscoverySimulation).forEach(sim => {
       const date = sim.createdAt.toISOString().split('T')[0]
 
       if (!dailyMetrics.has(date)) {
@@ -450,11 +465,15 @@ router.get('/company/:companyId/competitors', async (req: AuthRequest, res, next
 
     const simulations = await prisma.simulation.findMany({
       where: { companyId: req.params.companyId, ...dateFilter },
+      include: {
+        prompt: { select: { category: true } },
+      },
       orderBy: { createdAt: 'desc' },
     })
 
+    const discoverySimulations = simulations.filter(isDiscoverySimulation)
     const competitorNames = company.competitors.map(comp => comp.name).filter(Boolean)
-    const currentStats = buildCompetitorStats(simulations, competitorNames)
+    const currentStats = buildCompetitorStats(discoverySimulations, competitorNames)
     const currentComparison = toCompetitorComparison(currentStats.stats)
 
     let previousComparison: Array<any> = []
@@ -468,10 +487,13 @@ router.get('/company/:companyId/competitors', async (req: AuthRequest, res, next
           companyId: req.params.companyId,
           createdAt: { gte: previousStart, lt: previousEnd },
         },
+        include: {
+          prompt: { select: { category: true } },
+        },
         orderBy: { createdAt: 'desc' },
       })
 
-      const previousStats = buildCompetitorStats(previousSims, competitorNames)
+      const previousStats = buildCompetitorStats(previousSims.filter(isDiscoverySimulation), competitorNames)
       previousComparison = toCompetitorComparison(previousStats.stats)
     }
 
@@ -509,7 +531,7 @@ router.get('/company/:companyId/competitors', async (req: AuthRequest, res, next
 
     res.json({
       comparison,
-      totalSimulations: simulations.length,
+      totalSimulations: discoverySimulations.length,
       periodDays,
       comparePeriodDays: comparisonDays || null,
     })
@@ -546,6 +568,8 @@ router.get('/company/:companyId/competitors/:competitorId/details', async (req: 
       orderBy: { createdAt: 'desc' },
     })
 
+    const discoverySimulations = simulations.filter(isDiscoverySimulation)
+
     const nameKey = competitor.name.toLowerCase()
     const platformStats = new Map<string, any>()
     const topicStats = new Map<string, any>()
@@ -555,7 +579,7 @@ router.get('/company/:companyId/competitors/:competitorId/details', async (req: 
     let totalMentions = 0
     let firstPositions = 0
 
-    simulations.forEach(sim => {
+    discoverySimulations.forEach(sim => {
       const platform = getPlatformLabel(sim.aiModel, sim.aiProvider)
       if (!platformStats.has(platform)) {
         platformStats.set(platform, {
@@ -656,7 +680,7 @@ router.get('/company/:companyId/competitors/:competitorId/details', async (req: 
       }
     }).sort((a, b) => b.mentions - a.mentions)
 
-    const totalSimulations = simulations.length
+    const totalSimulations = discoverySimulations.length
     const overallShare = totalSimulations > 0
       ? (totalMentions / totalSimulations) * 100
       : 0
@@ -749,9 +773,15 @@ router.get('/company/:companyId/engine-snapshots', async (req: AuthRequest, res,
     const [currentSims, previousSims] = await Promise.all([
       prisma.simulation.findMany({
         where: { companyId: req.params.companyId, createdAt: { gte: startDate } },
+        include: {
+          prompt: { select: { category: true } },
+        },
       }),
       prisma.simulation.findMany({
         where: { companyId: req.params.companyId, createdAt: { gte: previousStart, lt: previousEnd } },
+        include: {
+          prompt: { select: { category: true } },
+        },
       }),
     ])
 
@@ -772,6 +802,7 @@ router.get('/company/:companyId/engine-snapshots', async (req: AuthRequest, res,
 
       sims.forEach(sim => {
         const platform = getPlatformLabel(sim.aiModel, sim.aiProvider)
+        const category = sim.prompt?.category
         if (!map.has(platform)) {
           map.set(platform, {
             platform,
@@ -786,36 +817,40 @@ router.get('/company/:companyId/engine-snapshots', async (req: AuthRequest, res,
           })
         }
         const entry = map.get(platform)!
-        entry.totalSimulations += 1
+        if (isDiscoveryCategory(category)) {
+          entry.totalSimulations += 1
 
-        if (sim.mentionsCompany) {
-          entry.mentions += 1
-          if (sim.recommendationPosition) {
-            entry.positionSum += sim.recommendationPosition
-            entry.positionCount += 1
-            if (sim.recommendationPosition === 1) {
-              entry.firstPositions += 1
+          if (sim.mentionsCompany) {
+            entry.mentions += 1
+            if (sim.recommendationPosition) {
+              entry.positionSum += sim.recommendationPosition
+              entry.positionCount += 1
+              if (sim.recommendationPosition === 1) {
+                entry.firstPositions += 1
+              }
             }
           }
+
+          const metadata = (sim.responseMetadata as any) || {}
+          const citations = extractCitationUrls(metadata, sim.responseText || '')
+          if (citations.length > 0) {
+            entry.citationsCount += 1
+          }
+          citations.forEach(citation => {
+            const domain = toDomain(citation)
+            if (!domain) return
+            entry.citationDomains.set(domain, (entry.citationDomains.get(domain) || 0) + 1)
+          })
         }
 
-        const sentimentKey = sim.sentiment === 'positive' || sim.sentiment === 'neutral' || sim.sentiment === 'negative'
-          ? sim.sentiment
-          : null
-        if (sentimentKey) {
-          entry.sentimentCounts[sentimentKey] += 1
+        if (isSentimentCategory(category)) {
+          const sentimentKey = sim.sentiment === 'positive' || sim.sentiment === 'neutral' || sim.sentiment === 'negative'
+            ? sim.sentiment
+            : null
+          if (sentimentKey) {
+            entry.sentimentCounts[sentimentKey] += 1
+          }
         }
-
-        const metadata = (sim.responseMetadata as any) || {}
-        const citations = extractCitationUrls(metadata, sim.responseText || '')
-        if (citations.length > 0) {
-          entry.citationsCount += 1
-        }
-        citations.forEach(citation => {
-          const domain = toDomain(citation)
-          if (!domain) return
-          entry.citationDomains.set(domain, (entry.citationDomains.get(domain) || 0) + 1)
-        })
       })
 
       return map
@@ -919,11 +954,16 @@ router.get('/company/:companyId/citation-overlap', async (req: AuthRequest, res,
     const [currentSims, previousSims] = await Promise.all([
       prisma.simulation.findMany({
         where: { companyId: req.params.companyId, createdAt: { gte: startDate } },
+        include: { prompt: { select: { category: true } } },
       }),
       prisma.simulation.findMany({
         where: { companyId: req.params.companyId, createdAt: { gte: previousStart, lt: previousEnd } },
+        include: { prompt: { select: { category: true } } },
       }),
     ])
+
+    const discoveryCurrent = currentSims.filter(isDiscoverySimulation)
+    const discoveryPrevious = previousSims.filter(isDiscoverySimulation)
 
     const currentMap = buildCitationSetsByPlatform(currentSims)
     const previousMap = buildCitationSetsByPlatform(previousSims)
@@ -1011,11 +1051,16 @@ router.get('/company/:companyId/alerts', async (req: AuthRequest, res, next) => 
     const [currentSims, previousSims] = await Promise.all([
       prisma.simulation.findMany({
         where: { companyId: req.params.companyId, createdAt: { gte: startDate } },
+        include: { prompt: { select: { category: true } } },
       }),
       prisma.simulation.findMany({
         where: { companyId: req.params.companyId, createdAt: { gte: previousStart, lt: previousEnd } },
+        include: { prompt: { select: { category: true } } },
       }),
     ])
+
+    const discoveryCurrent = currentSims.filter(isDiscoverySimulation)
+    const discoveryPrevious = previousSims.filter(isDiscoverySimulation)
 
     const computeSov = (sims: typeof currentSims) => {
       const totalSimulations = sims.length
@@ -1028,13 +1073,13 @@ router.get('/company/:companyId/alerts', async (req: AuthRequest, res, next) => 
       }
     }
 
-    const currentSov = computeSov(currentSims)
-    const previousSov = computeSov(previousSims)
+    const currentSov = computeSov(discoveryCurrent)
+    const previousSov = computeSov(discoveryPrevious)
     const sovDelta = Number((currentSov.shareOfVoice - previousSov.shareOfVoice).toFixed(1))
 
     const competitorNames = company.competitors.map(comp => comp.name).filter(Boolean)
-    const currentCompetitors = toCompetitorComparison(buildCompetitorStats(currentSims, competitorNames).stats)
-    const previousCompetitors = toCompetitorComparison(buildCompetitorStats(previousSims, competitorNames).stats)
+    const currentCompetitors = toCompetitorComparison(buildCompetitorStats(discoveryCurrent, competitorNames).stats)
+    const previousCompetitors = toCompetitorComparison(buildCompetitorStats(discoveryPrevious, competitorNames).stats)
 
     const buildRank = (competitors: any[], sov: { shareOfVoice: number }) => {
       const rows = [
@@ -1049,8 +1094,8 @@ router.get('/company/:companyId/alerts', async (req: AuthRequest, res, next) => 
     const previousRank = buildRank(previousCompetitors, previousSov)
     const rankDelta = previousRank - currentRank
 
-    const currentCitationSets = buildCitationSetsByPlatform(currentSims)
-    const previousCitationSets = buildCitationSetsByPlatform(previousSims)
+    const currentCitationSets = buildCitationSetsByPlatform(discoveryCurrent)
+    const previousCitationSets = buildCitationSetsByPlatform(discoveryPrevious)
     const currentDomains = new Set<string>()
     const previousDomains = new Set<string>()
     currentCitationSets.forEach(set => set.forEach(domain => currentDomains.add(domain)))
@@ -1130,6 +1175,9 @@ router.get('/company/:companyId/market-view', async (req: AuthRequest, res, next
           companyId: req.params.companyId,
           createdAt: { gte: startDate },
         },
+        include: {
+          prompt: { select: { category: true } },
+        },
         orderBy: { createdAt: 'desc' },
       }),
       prisma.simulation.findMany({
@@ -1137,13 +1185,16 @@ router.get('/company/:companyId/market-view', async (req: AuthRequest, res, next
           companyId: req.params.companyId,
           createdAt: { gte: prevStartDate, lt: prevEndDate },
         },
+        include: {
+          prompt: { select: { category: true } },
+        },
         orderBy: { createdAt: 'desc' },
       }),
     ])
 
     const competitorNames = company.competitors.map(comp => comp.name).filter(Boolean)
-    const current = buildMarketView(currentSims, company.name, competitorNames)
-    const previous = buildMarketView(previousSims, company.name, competitorNames)
+    const current = buildMarketView(currentSims.filter(isDiscoverySimulation), company.name, competitorNames)
+    const previous = buildMarketView(previousSims.filter(isDiscoverySimulation), company.name, competitorNames)
 
     const previousMap = new Map<string, MarketCell>()
     previous.cells.forEach(cell => {
@@ -1191,6 +1242,9 @@ router.get('/company/:companyId/platform-trends', async (req: AuthRequest, res, 
         companyId: req.params.companyId,
         createdAt: { gte: startDate },
       },
+      include: {
+        prompt: { select: { category: true } },
+      },
       orderBy: { createdAt: 'asc' },
     })
 
@@ -1202,6 +1256,7 @@ router.get('/company/:companyId/platform-trends', async (req: AuthRequest, res, 
       const platform = getPlatformLabel(sim.aiModel, sim.aiProvider)
       platformSet.add(platform)
       const key = `${date}::${platform}`
+      const category = sim.prompt?.category
 
       if (!seriesMap.has(key)) {
         seriesMap.set(key, {
@@ -1217,26 +1272,28 @@ router.get('/company/:companyId/platform-trends', async (req: AuthRequest, res, 
       }
 
       const bucket = seriesMap.get(key)!
-      bucket.totalSimulations += 1
-      if (sim.mentionsCompany) {
-        bucket.mentions += 1
-        if (sim.recommendationPosition) {
-          bucket.positionSum += sim.recommendationPosition
-          bucket.positionCount += 1
+      if (isDiscoveryCategory(category)) {
+        bucket.totalSimulations += 1
+        if (sim.mentionsCompany) {
+          bucket.mentions += 1
+          if (sim.recommendationPosition) {
+            bucket.positionSum += sim.recommendationPosition
+            bucket.positionCount += 1
+          }
+        }
+
+        const metadata = (sim.responseMetadata as any) || {}
+        const citationsPresent = Boolean(
+          metadata.citationsPresent ||
+          (Array.isArray(metadata.citations) && metadata.citations.length > 0)
+        )
+        if (citationsPresent) {
+          bucket.citationsCount += 1
         }
       }
 
-      if (sim.sentiment && bucket.sentimentCounts[sim.sentiment] !== undefined) {
+      if (isSentimentCategory(category) && sim.sentiment && bucket.sentimentCounts[sim.sentiment] !== undefined) {
         bucket.sentimentCounts[sim.sentiment] += 1
-      }
-
-      const metadata = (sim.responseMetadata as any) || {}
-      const citationsPresent = Boolean(
-        metadata.citationsPresent ||
-        (Array.isArray(metadata.citations) && metadata.citations.length > 0)
-      )
-      if (citationsPresent) {
-        bucket.citationsCount += 1
       }
     })
 
@@ -1295,7 +1352,7 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
       orderBy: { createdAt: 'desc' },
     })
 
-    const buildStats = (simulations: any[]) => {
+    const buildVisibilityStats = (simulations: any[]) => {
       const totalSimulations = simulations.length
       const mentions = simulations.filter(sim => sim.mentionsCompany).length
       const positions = simulations
@@ -1323,20 +1380,50 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
         mentionRate: totalSimulations > 0 ? (mentions / totalSimulations) * 100 : 0,
         visibility: totalSimulations > 0 ? (mentions / totalSimulations) * 100 : 0,
         avgPosition: avgPosition ? Number(avgPosition.toFixed(1)) : null,
-        platforms,
         lastRunAt: simulations[0]?.createdAt || null,
         presenceProb,
         avgPresenceQuality,
       }
     }
 
+    const buildSentimentStats = (simulations: any[], category: string | null) => {
+      const counts = { positive: 0, neutral: 0, negative: 0, total: simulations.length }
+      simulations.forEach(sim => {
+        if (isComparisonCategory(category)) {
+          const pos = sim.recommendationPosition
+          if (pos === 1) counts.positive += 1
+          else if (pos && pos > 1 && sim.mentionsCompany) counts.neutral += 1
+          else counts.negative += 1
+        } else if (isTrustCategory(category)) {
+          if (sim.sentiment === 'positive') counts.positive += 1
+          else if (sim.sentiment === 'negative') counts.negative += 1
+          else counts.neutral += 1
+        }
+      })
+
+      const total = counts.total || 0
+      return {
+        ...counts,
+        positiveRate: total > 0 ? Number(((counts.positive / total) * 100).toFixed(1)) : 0,
+        neutralRate: total > 0 ? Number(((counts.neutral / total) * 100).toFixed(1)) : 0,
+        negativeRate: total > 0 ? Number(((counts.negative / total) * 100).toFixed(1)) : 0,
+      }
+    }
+
     const metrics = prompts.map(prompt => {
       const currentSimulations = prompt.simulations.filter(sim => sim.createdAt >= currentStart)
       const previousSimulations = prompt.simulations.filter(sim => sim.createdAt < currentStart)
-      const currentStats = buildStats(currentSimulations)
-      const previousStats = buildStats(previousSimulations)
-      const hasPrevious = previousStats.totalSimulations > 0
+      const isDiscovery = isDiscoveryCategory(prompt.category)
+      const currentStats = buildVisibilityStats(isDiscovery ? currentSimulations : [])
+      const previousStats = buildVisibilityStats(isDiscovery ? previousSimulations : [])
+      const hasPrevious = isDiscovery && previousStats.totalSimulations > 0
       const promptTags = Array.isArray(prompt.tags) ? prompt.tags : []
+      const sentimentStats = isDiscovery
+        ? null
+        : buildSentimentStats(currentSimulations, prompt.category)
+      const platforms = Array.from(new Set(
+        currentSimulations.map(sim => getPlatformLabel(sim.aiModel, sim.aiProvider))
+      ))
 
       return {
         promptId: prompt.id,
@@ -1353,19 +1440,20 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
         avgPresenceQuality: Number(currentStats.avgPresenceQuality.toFixed(2)),
         totalSimulations: currentStats.totalSimulations,
         mentions: currentStats.mentions,
-        mentionRate: Number(currentStats.mentionRate.toFixed(1)),
-        visibility: Number(currentStats.visibility.toFixed(1)),
-        avgPosition: currentStats.avgPosition,
-        platforms: currentStats.platforms,
+        mentionRate: isDiscovery ? Number(currentStats.mentionRate.toFixed(1)) : null,
+        visibility: isDiscovery ? Number(currentStats.visibility.toFixed(1)) : null,
+        avgPosition: isDiscovery ? currentStats.avgPosition : null,
+        platforms,
         lastRunAt: currentStats.lastRunAt,
+        sentiment: sentimentStats,
         visibilityRank: null as number | null,
         avgPositionRank: null as number | null,
         previous: {
           totalSimulations: previousStats.totalSimulations,
           mentions: previousStats.mentions,
-          mentionRate: Number(previousStats.mentionRate.toFixed(1)),
-          visibility: Number(previousStats.visibility.toFixed(1)),
-          avgPosition: previousStats.avgPosition,
+          mentionRate: isDiscovery ? Number(previousStats.mentionRate.toFixed(1)) : null,
+          visibility: isDiscovery ? Number(previousStats.visibility.toFixed(1)) : null,
+          avgPosition: isDiscovery ? previousStats.avgPosition : null,
         },
         delta: {
           visibility: hasPrevious
@@ -1381,11 +1469,12 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
       }
     })
 
-    const visibilitySorted = [...metrics].sort((a, b) => b.visibility - a.visibility)
+    const discoveryMetrics = metrics.filter(metric => isDiscoveryCategory(metric.category))
+    const visibilitySorted = [...discoveryMetrics].sort((a, b) => (b.visibility ?? 0) - (a.visibility ?? 0))
     visibilitySorted.forEach((metric, index) => {
       metric.visibilityRank = index + 1
     })
-    const positionSorted = [...metrics].sort((a, b) => {
+    const positionSorted = [...discoveryMetrics].sort((a, b) => {
       const aValue = a.avgPosition ?? Number.POSITIVE_INFINITY
       const bValue = b.avgPosition ?? Number.POSITIVE_INFINITY
       return aValue - bValue
@@ -1408,7 +1497,7 @@ router.get('/company/:companyId/coverage-matrix', async (req: AuthRequest, res, 
     startDate.setDate(startDate.getDate() - Number(days))
 
     const prompts = await prisma.prompt.findMany({
-      where: { companyId: req.params.companyId, isActive: true },
+      where: { companyId: req.params.companyId, isActive: true, category: 'discovery' },
       include: {
         simulations: {
           where: { createdAt: { gte: startDate } },
@@ -1516,9 +1605,11 @@ router.get('/company/:companyId/topics', async (req: AuthRequest, res, next) => 
       include: { simulations: true },
     })
 
+    const discoveryPrompts = prompts.filter(prompt => isDiscoveryCategory(prompt.category))
+
     if (topics.length === 0) {
       const fallbackTopics = Array.from(new Set(
-        prompts.map(prompt => prompt.topic).filter(Boolean)
+        discoveryPrompts.map(prompt => prompt.topic).filter(Boolean)
       )) as string[]
       topics = fallbackTopics
     }
@@ -1530,7 +1621,7 @@ router.get('/company/:companyId/topics', async (req: AuthRequest, res, next) => 
     const normalizedTopics = topics.map(topic => topic.toLowerCase())
 
     const results = normalizedTopics.map((topic, index) => {
-      const matchingPrompts = prompts.filter(prompt => {
+      const matchingPrompts = discoveryPrompts.filter(prompt => {
         const promptTopic = (prompt.topic || '').toLowerCase()
         if (promptTopic) {
           return promptTopic === topic
@@ -1584,6 +1675,9 @@ router.get('/company/:companyId/platforms', async (req: AuthRequest, res, next) 
         companyId: req.params.companyId,
         createdAt: { gte: startDate },
       },
+      include: {
+        prompt: { select: { category: true } },
+      },
       orderBy: { createdAt: 'desc' },
     })
 
@@ -1591,6 +1685,7 @@ router.get('/company/:companyId/platforms', async (req: AuthRequest, res, next) 
 
     simulations.forEach(sim => {
       const platform = getPlatformLabel(sim.aiModel, sim.aiProvider)
+      const category = sim.prompt?.category
 
       if (!platformStats.has(platform)) {
         platformStats.set(platform, {
@@ -1605,20 +1700,22 @@ router.get('/company/:companyId/platforms', async (req: AuthRequest, res, next) 
       }
 
       const stats = platformStats.get(platform)!
-      stats.totalSimulations++
+      if (isDiscoveryCategory(category)) {
+        stats.totalSimulations++
 
-      if (sim.mentionsCompany) {
-        stats.mentions++
-        if (sim.recommendationPosition) {
-          stats.positionSum += sim.recommendationPosition
-          stats.positionCount++
-          if (sim.recommendationPosition === 1) {
-            stats.firstPositions++
+        if (sim.mentionsCompany) {
+          stats.mentions++
+          if (sim.recommendationPosition) {
+            stats.positionSum += sim.recommendationPosition
+            stats.positionCount++
+            if (sim.recommendationPosition === 1) {
+              stats.firstPositions++
+            }
           }
         }
       }
 
-      if (sim.sentiment && stats.sentimentCounts[sim.sentiment] !== undefined) {
+      if (isSentimentCategory(category) && sim.sentiment && stats.sentimentCounts[sim.sentiment] !== undefined) {
         stats.sentimentCounts[sim.sentiment]++
       }
     })
@@ -1880,18 +1977,18 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
       orderBy: { createdAt: 'desc' },
     })
 
-    const totalSimulations = simulations.length
+    const discoverySimulations = simulations.filter(isDiscoverySimulation)
+    const sentimentSimulations = simulations.filter(isSentimentSimulation)
+    const totalSimulations = discoverySimulations.length
 
     // =========================================================================
     // Discovery Visibility Score (Spec-Compliant)
-    // Uses ONLY brand-agnostic prompts
-    // Formula: 100 * sum(bucket_weight * avg_presence_quality) / sum(max_bucket_weight)
+    // Uses ONLY discovery prompts
+    // Formula: 100 * avg(avg_presence_quality per prompt)
     // =========================================================================
-    const brandAgnosticSims = simulations.filter(sim =>
-      sim.prompt && isBrandAgnostic(sim.prompt.tags || [])
-    )
+    const discoverySims = discoverySimulations
 
-    // Group brand-agnostic sims by prompt
+    // Group discovery sims by prompt
     const discoveryPromptGroups = new Map<string, {
       bucket: string
       presenceScores: number[]
@@ -1899,7 +1996,7 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
       totalCount: number
     }>()
 
-    brandAgnosticSims.forEach(sim => {
+    discoverySims.forEach(sim => {
       if (!sim.prompt) return
       const pid = sim.prompt.id
       if (!discoveryPromptGroups.has(pid)) {
@@ -1918,24 +2015,23 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
     })
 
     let discoveryScoreSum = 0
-    let discoveryMaxWeight = 0
+    let discoveryPromptCount = 0
     let stabilityProbabilities: number[] = []
 
     discoveryPromptGroups.forEach((group) => {
       const avgQuality = group.presenceScores.length > 0
         ? group.presenceScores.reduce((a, b) => a + b, 0) / group.presenceScores.length
         : 0
-      const bucketWeight = getBucketWeight(group.bucket)
-      discoveryScoreSum += bucketWeight * avgQuality
-      discoveryMaxWeight += bucketWeight
+      discoveryScoreSum += avgQuality
+      discoveryPromptCount += 1
 
       // Stability: presence probability per prompt
       const presenceProb = group.totalCount > 0 ? group.presentCount / group.totalCount : 0
       stabilityProbabilities.push(presenceProb)
     })
 
-    const discoveryVisibilityScore = discoveryMaxWeight > 0
-      ? Math.round((discoveryScoreSum / discoveryMaxWeight) * 100)
+    const discoveryVisibilityScore = discoveryPromptCount > 0
+      ? Math.round((discoveryScoreSum / discoveryPromptCount) * 100)
       : 0
 
     // Stability indicator
@@ -1946,7 +2042,7 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
     const stabilityScore = Number(avgStability.toFixed(2))
 
     // Legacy weighted visibility (all prompts, for backwards compat)
-    const weightedSum = simulations.reduce((sum, sim) => {
+    const weightedSum = discoverySims.reduce((sum, sim) => {
       return sum + ((sim as any).presenceWeight ?? (sim.mentionsCompany ? 40 : 0))
     }, 0)
     const maxPossibleScore = totalSimulations * 100
@@ -1956,24 +2052,22 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
 
     // Presence quality breakdown
     const presenceBreakdown = {
-      primary: simulations.filter(s => (s as any).presenceQuality === 'PRIMARY').length,
-      secondary: simulations.filter(s => (s as any).presenceQuality === 'SECONDARY').length,
-      mention: simulations.filter(s => (s as any).presenceQuality === 'MENTION').length,
-      absent: simulations.filter(s => !(s as any).presenceQuality || (s as any).presenceQuality === 'ABSENT').length,
+      primary: discoverySims.filter(s => (s as any).presenceQuality === 'PRIMARY').length,
+      secondary: discoverySims.filter(s => (s as any).presenceQuality === 'SECONDARY').length,
+      mention: discoverySims.filter(s => (s as any).presenceQuality === 'MENTION').length,
+      absent: discoverySims.filter(s => !(s as any).presenceQuality || (s as any).presenceQuality === 'ABSENT').length,
     }
 
     // Legacy metrics
-    const companyMentions = simulations.filter(s => s.mentionsCompany).length
-    const firstPositions = simulations.filter(s => s.recommendationPosition === 1).length
+    const companyMentions = discoverySims.filter(s => s.mentionsCompany).length
+    const firstPositions = discoverySims.filter(s => s.recommendationPosition === 1).length
     const legacyShareOfVoice = totalSimulations > 0 ? (companyMentions / totalSimulations) * 100 : 0
 
     // =========================================================================
     // Trust & Comparison Insights (Spec Sections 2-3)
     // =========================================================================
-    // Trust framing distribution (brand-aware prompts only)
-    const brandAwareSims = simulations.filter(sim =>
-      sim.prompt && isBrandAware(sim.prompt.tags || [])
-    )
+    // Trust + Comparison sentiment distribution (comparison + trust_validation only)
+    const brandAwareSims = sentimentSimulations
     const trustFraming = {
       positive: brandAwareSims.filter(s => s.sentiment === 'positive').length,
       neutral: brandAwareSims.filter(s => s.sentiment === 'neutral' || !s.sentiment).length,
@@ -1983,7 +2077,7 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
 
     // Comparison outcomes (from comparison bucket prompts)
     const comparisonSims = simulations.filter(sim =>
-      sim.prompt?.category === 'comparison'
+      isComparisonCategory(sim.prompt?.category)
     )
     const comparisonOutcomes = { wins: 0, losses: 0, ties: 0, total: comparisonSims.length }
     comparisonSims.forEach(sim => {
@@ -1999,7 +2093,7 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
       competitorStats.set(comp.name.toLowerCase(), { mentions: 0, firstPositions: 0, presenceScore: 0 })
     })
 
-    simulations.forEach(sim => {
+    discoverySims.forEach(sim => {
       const competitors = Array.isArray(sim.mentionsCompetitors) ? sim.mentionsCompetitors : []
       competitors.forEach((comp: any) => {
         if (!comp?.name || !comp?.mentioned) return
@@ -2043,7 +2137,7 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
       positionCount: number
     }>()
 
-    simulations.forEach(sim => {
+    discoverySims.forEach(sim => {
       if (!sim.prompt) return
       const promptId = sim.prompt.id
       if (!promptStats.has(promptId)) {

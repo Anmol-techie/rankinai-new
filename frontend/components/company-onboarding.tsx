@@ -538,7 +538,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     if (allSelected) {
       setSelectedPromptIds(prev => prev.filter(id => !ids.includes(id)))
     } else {
-      setSelectedPromptIds(prev => [...new Set([...prev, ...ids])])
+      setSelectedPromptIds(prev => Array.from(new Set([...prev, ...ids])))
     }
   }
 
@@ -908,9 +908,9 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                       />
 
                       <LocationTagInput
-                        label="City-level focus"
-                        helper="Add cities or neighborhoods for drill-down prompts and rankings."
-                        placeholder="Add a city (e.g., San Francisco, London, Toronto)"
+                        label="City-level drilldown"
+                        helper="Add cities or neighborhoods to unlock city-level prompts and local ranking views."
+                        placeholder="Add a city or neighborhood (e.g., San Francisco, London, Toronto)"
                         value={answers.targetLocations}
                         onChange={(locations) => setAnswers(prev => ({ ...prev, targetLocations: locations }))}
                       />
@@ -1403,7 +1403,7 @@ function RegionAutocomplete({
   return (
     <div className="space-y-3">
       <Label className="text-slate-700">
-        Which regions or countries do you want to track? <span className="text-slate-400 font-normal">(Type to search)</span>
+        Which regions or countries do you want to track? <span className="text-slate-400 font-normal">(City drill-down below)</span>
       </Label>
 
       <div className="relative">
@@ -1489,7 +1489,7 @@ function RegionAutocomplete({
       </div>
 
       <p className="text-xs text-slate-500">
-        Type to search countries and regions. Select "Global" for worldwide reach. Add cities below for drill-down.
+        Type to search countries and regions. Select "Global" for worldwide reach. Add cities below for city-level prompts and rankings.
       </p>
     </div>
   )

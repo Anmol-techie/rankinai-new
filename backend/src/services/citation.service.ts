@@ -1,6 +1,8 @@
 import prisma from '../lib/db'
-import { MediaType, MentionStatus } from '@prisma/client'
-import * as cheerio from 'cheerio';
+import { MediaType, MentionStatus, Prisma } from '@prisma/client'
+import * as cheerio from 'cheerio'
+import type { EnhancedCitationInput } from '../types/citations'
+import { getDomainTrustTier, getDomainTrustTierBatch, getTrustTierWeight, TrustTier } from '../config/domain-authority'
 
 // Social media domains for media type detection
 const SOCIAL_DOMAINS = new Set([
@@ -280,6 +282,20 @@ export class CitationService {
   }
 
   /**
+   * Process enhanced citations (with metadata) in background
+   */
+  processEnhancedCitationsBackground(
+    simulationId: string,
+    companyId: string,
+    citations: EnhancedCitationInput[]
+  ): void {
+    // Fire and forget - process in background
+    this.processEnhancedCitations(simulationId, companyId, citations).catch(err => {
+      console.error('Background enhanced citation processing failed:', err)
+    })
+  }
+
+  /**
    * Process citations in background (non-blocking)
    */
   processCitationsBackground(
@@ -291,6 +307,78 @@ export class CitationService {
     this.processCitations(simulationId, companyId, citations).catch(err => {
       console.error('Background citation processing failed:', err)
     })
+  }
+
+  /**
+   * Process enhanced citations with full metadata
+   */
+  async processEnhancedCitations(
+    simulationId: string,
+    companyId: string,
+    citations: EnhancedCitationInput[],
+    companyDomain?: string
+  ): Promise<void> {
+    if (!citations || citations.length === 0) return
+
+    // Get company domain if not provided
+    if (!companyDomain) {
+      const company = await prisma.company.findUnique({
+        where: { id: companyId },
+        select: { websiteUrl: true },
+      })
+      companyDomain = company?.websiteUrl ? this.extractDomain(company.websiteUrl) : undefined
+    }
+
+    const citationMap = new Map<string, ProcessedCitation & { snippet?: string; metadata?: any }>()
+    citations.forEach((citation, index) => {
+      const rawUrl = citation.url
+      if (!rawUrl) return
+
+      const url = this.normalizeUrl(rawUrl)
+      const domain = this.extractDomain(url)
+      const mediaType = this.detectMediaType(domain, companyDomain)
+      const position = citation.position ?? index + 1
+
+      const existing = citationMap.get(url)
+      if (existing) {
+        // Keep the earliest position
+        if (existing.position && position && position < existing.position) {
+          existing.position = position
+        }
+        // Merge titles and snippets
+        if (!existing.title && citation.title) {
+          existing.title = citation.title
+        }
+        if (!existing.snippet && citation.snippet) {
+          existing.snippet = citation.snippet
+        }
+        // Merge metadata
+        if (citation.metadata) {
+          existing.metadata = { ...existing.metadata, ...citation.metadata }
+        }
+        return
+      }
+
+      citationMap.set(url, {
+        url,
+        title: citation.title,
+        domain,
+        mediaType,
+        position,
+        snippet: citation.snippet,
+        metadata: citation.metadata,
+      })
+    })
+
+    const processedCitations = Array.from(citationMap.values())
+
+    // Process each citation with enhanced metadata
+    for (const citation of processedCitations) {
+      await this.upsertCitationEnhanced(simulationId, companyId, citation)
+    }
+
+    // Recalculate share of voice for all citation sources
+    await this.recalculateShareOfVoice(companyId)
   }
 
   /**
@@ -355,6 +443,76 @@ export class CitationService {
   }
 
   /**
+   * Upsert a citation with enhanced metadata
+   */
+  private async upsertCitationEnhanced(
+    simulationId: string,
+    companyId: string,
+    citation: ProcessedCitation & { snippet?: string; metadata?: any }
+  ): Promise<void> {
+    // First, find or create the citation source
+    let citationSource = await prisma.citationSource.findUnique({
+      where: {
+        companyId_url: {
+          companyId,
+          url: citation.url,
+        },
+      },
+    })
+
+    if (citationSource) {
+      // Update existing source
+      citationSource = await prisma.citationSource.update({
+        where: { id: citationSource.id },
+        data: {
+          citationCount: { increment: 1 },
+          lastCitedAt: new Date(),
+          // Update title if we got a better one
+          ...(citation.title && !citationSource.pageTitle && { pageTitle: citation.title }),
+          ...(citation.mediaType === MediaType.OWNED &&
+            citationSource.mentionStatus !== MentionStatus.MENTIONED && {
+              mentionStatus: MentionStatus.MENTIONED,
+              lastCheckedAt: new Date(),
+            }),
+        },
+      })
+    } else {
+      // Create new source with metadata
+      citationSource = await prisma.citationSource.create({
+        data: {
+          companyId,
+          url: citation.url,
+          domain: citation.domain,
+          pageTitle: citation.title,
+          mediaType: citation.mediaType,
+          trustTier: await getDomainTrustTier(citation.domain),
+          citationCount: 1,
+          lastCitedAt: new Date(),
+          ...(citation.mediaType === MediaType.OWNED && {
+            mentionStatus: MentionStatus.MENTIONED,
+            lastCheckedAt: new Date(),
+          }),
+        },
+      })
+    }
+
+    // Create the citation record with enhanced metadata
+    await prisma.citation.create({
+      data: {
+        simulationId,
+        citationSourceId: citationSource.id,
+        url: citation.url,
+        title: citation.title,
+        position: citation.position,
+        metadata: citation.metadata || citation.snippet ? {
+          ...(citation.snippet && { snippet: citation.snippet }),
+          ...(citation.metadata && { providerMetadata: citation.metadata }),
+        } : undefined,
+      },
+    })
+  }
+
+  /**
    * Upsert a citation and its source
    */
   private async upsertCitation(
@@ -397,6 +555,7 @@ export class CitationService {
           domain: citation.domain,
           pageTitle: citation.title,
           mediaType: citation.mediaType,
+          trustTier: await getDomainTrustTier(citation.domain),
           citationCount: 1,
           lastCitedAt: new Date(),
           ...(citation.mediaType === MediaType.OWNED && {
@@ -435,16 +594,27 @@ export class CitationService {
     const totalCitations = sources.reduce((sum, s) => sum + s.citationCount, 0)
     if (totalCitations === 0) return
 
+    // Calculate total weighted citations
+    const totalWeightedCitations = sources.reduce((sum, s) => {
+      return sum + (s.citationCount * getTrustTierWeight(s.trustTier as TrustTier))
+    }, 0)
+
     // Update share of voice and rank for each source
     for (let i = 0; i < sources.length; i++) {
       const source = sources[i]
       const share = (source.citationCount / totalCitations) * 100
+      const weight = getTrustTierWeight(source.trustTier as TrustTier)
+      const weightedShare = totalWeightedCitations > 0
+        ? ((source.citationCount * weight) / totalWeightedCitations) * 100
+        : 0
 
       await prisma.citationSource.update({
         where: { id: source.id },
         data: {
           previousShare: source.shareOfVoice,
           shareOfVoice: share,
+          previousWeightedShare: source.weightedShare,
+          weightedShare,
           rank: i + 1,
         },
       })
@@ -621,6 +791,7 @@ export class CitationService {
   async getCitationSources(companyId: string, options?: {
     limit?: number
     mediaType?: MediaType
+    trustTier?: string
     sortBy?: 'rank' | 'count' | 'share'
     days?: number
     category?: string
@@ -630,6 +801,7 @@ export class CitationService {
     const {
       limit = 50,
       mediaType,
+      trustTier,
       sortBy = 'rank',
       days,
       category,
@@ -647,7 +819,12 @@ export class CitationService {
         ...(category && category !== 'all' ? { prompt: { category } } : {}),
       },
       ...(sinceDate ? { createdAt: { gte: sinceDate } } : {}),
-      ...(mediaType ? { citationSource: { mediaType } } : {}),
+      ...(mediaType || trustTier ? {
+        citationSource: {
+          ...(mediaType ? { mediaType } : {}),
+          ...(trustTier ? { trustTier } : {}),
+        },
+      } : {}),
     }
 
     const grouped = await prisma.citation.groupBy({
@@ -666,7 +843,78 @@ export class CitationService {
       where: { id: { in: sourceIds } },
     })
 
+    // Get model breakdown and mention info for each source
+    const citationsWithDetails = await prisma.citation.findMany({
+      where: {
+        citationSourceId: { in: sourceIds },
+        ...citationWhere,
+      },
+      select: {
+        citationSourceId: true,
+        simulation: {
+          select: {
+            aiModel: true,
+            aiProvider: true,
+            mentionsCompany: true,
+            mentionsCompetitors: true,
+          },
+        },
+      },
+    })
+
+    // Build model breakdown map: sourceId -> { model: count }
+    const modelBreakdownMap = new Map<string, Map<string, { aiModel: string; aiProvider: string; count: number }>>()
+    // Build company mention map: sourceId -> { companyMentioned: boolean, competitorsMentioned: Map<name, count> }
+    const mentionInfoMap = new Map<string, { companyMentioned: boolean; competitorsMentioned: Map<string, number> }>()
+
+    for (const citation of citationsWithDetails) {
+      const sourceId = citation.citationSourceId
+      const model = citation.simulation.aiModel
+      const provider = citation.simulation.aiProvider
+
+      // Model breakdown
+      if (!modelBreakdownMap.has(sourceId)) {
+        modelBreakdownMap.set(sourceId, new Map())
+      }
+      const sourceModels = modelBreakdownMap.get(sourceId)!
+      const key = `${provider}:${model}`
+      if (sourceModels.has(key)) {
+        sourceModels.get(key)!.count++
+      } else {
+        sourceModels.set(key, { aiModel: model, aiProvider: provider, count: 1 })
+      }
+
+      // Mention info
+      if (!mentionInfoMap.has(sourceId)) {
+        mentionInfoMap.set(sourceId, { companyMentioned: false, competitorsMentioned: new Map() })
+      }
+      const mentionInfo = mentionInfoMap.get(sourceId)!
+
+      // Track company mention
+      if (citation.simulation.mentionsCompany) {
+        mentionInfo.companyMentioned = true
+      }
+
+      // Track competitor mentions
+      const competitors = citation.simulation.mentionsCompetitors as Array<{ name: string; mentioned: boolean }> | null
+      if (competitors && Array.isArray(competitors)) {
+        for (const comp of competitors) {
+          if (comp.mentioned && comp.name) {
+            const current = mentionInfo.competitorsMentioned.get(comp.name) || 0
+            mentionInfo.competitorsMentioned.set(comp.name, current + 1)
+          }
+        }
+      }
+    }
+
     const sourceMap = new Map(sources.map(source => [source.id, source]))
+
+    // Calculate total weighted citations for this context
+    const totalWeightedInContext = grouped.reduce((sum, row) => {
+      const source = sourceMap.get(row.citationSourceId)
+      if (!source) return sum
+      return sum + (row._count._all * getTrustTierWeight(source.trustTier as TrustTier))
+    }, 0)
 
     const rankedSources = grouped
       .map(row => {
@@ -674,13 +922,18 @@ export class CitationService {
         if (!source) return null
         const count = row._count._all
         const share = (count / totalCitations) * 100
+        const weight = getTrustTierWeight(source.trustTier as TrustTier)
+        const weightedShare = totalWeightedInContext > 0
+          ? ((count * weight) / totalWeightedInContext) * 100
+          : 0
         return {
           source,
           count,
           share,
+          weightedShare,
         }
       })
-      .filter((item): item is { source: typeof sources[0], count: number, share: number } => item !== null)
+      .filter((item): item is { source: typeof sources[0], count: number, share: number, weightedShare: number } => item !== null)
       .sort((a, b) => {
         if (sortBy === 'rank') {
           return b.count - a.count
@@ -695,12 +948,28 @@ export class CitationService {
 
     const baseResults = rankedWithMeta.map(entry => {
       const source = entry.source
+      // Get model breakdown for this source, sorted by count descending
+      const modelMap = modelBreakdownMap.get(source.id)
+      const modelCitations = modelMap
+        ? Array.from(modelMap.values()).sort((a, b) => b.count - a.count)
+        : []
+
+      // Get mention info for this source
+      const mentionInfo = mentionInfoMap.get(source.id)
+      const companyMentioned = mentionInfo?.companyMentioned || false
+      const competitorsMentioned = mentionInfo?.competitorsMentioned
+        ? Array.from(mentionInfo.competitorsMentioned.entries())
+            .map(([name, count]) => ({ name, count }))
+            .sort((a, b) => b.count - a.count)
+        : []
+
       return {
         rank: entry.rank,
         page: source.url,
         pageTitle: source.pageTitle,
         domain: source.domain,
         mediaType: source.mediaType.toLowerCase(),
+        trustTier: source.trustTier.toLowerCase(),
         mentioned: source.mentionStatus === MentionStatus.MENTIONED
           ? 'mentioned'
           : source.mentionStatus === MentionStatus.UNDETECTED
@@ -714,8 +983,15 @@ export class CitationService {
         shareDelta: (!sinceDate && !category)
           ? Math.round((source.shareOfVoice - source.previousShare) * 100) / 100
           : 0,
+        weightedShare: Math.round(entry.weightedShare * 100) / 100,
+        weightedShareDelta: (!sinceDate && !category)
+          ? Math.round((source.weightedShare - source.previousWeightedShare) * 100) / 100
+          : 0,
         lastCitedAt: source.lastCitedAt,
         lastCheckedAt: source.lastCheckedAt,
+        modelCitations, // Array of { aiModel, aiProvider, count }
+        companyMentioned, // Whether your company was mentioned in responses citing this source
+        competitorsMentioned, // Array of { name, count } - competitors mentioned in responses citing this source
       }
     })
 
@@ -747,7 +1023,11 @@ export class CitationService {
   /**
    * Get citation statistics for a company
    */
-  async getCitationStats(companyId: string): Promise<{
+  async getCitationStats(companyId: string, options?: {
+    days?: number
+    category?: string
+    mediaType?: MediaType
+  }): Promise<{
     totalSources: number
     totalCitations: number
     earnedCount: number
@@ -755,8 +1035,93 @@ export class CitationService {
     ownedCount: number
     mentionedCount: number
     undetectedCount: number
+    tier1Count: number
+    tier2Count: number
+    tier3Count: number
   }> {
+    const { days, category, mediaType } = options || {}
+    const sinceDate = typeof days === 'number' && days > 0
+      ? new Date(Date.now() - days * 24 * 60 * 60 * 1000)
+      : undefined
+
+    const conditions: Prisma.Sql[] = [
+      Prisma.sql`cs."companyId" = ${companyId}`,
+    ]
+    if (sinceDate) {
+      conditions.push(Prisma.sql`c."createdAt" >= ${sinceDate}`)
+    }
+    if (category && category !== 'all') {
+      conditions.push(Prisma.sql`p."category" = ${category}`)
+    }
+    if (mediaType) {
+      conditions.push(Prisma.sql`cs."mediaType" = ${mediaType}`)
+    }
+
+    const whereClause = Prisma.join(conditions, ' AND ')
+
     const [stats] = await prisma.$queryRaw<any[]>`
+      SELECT
+        COUNT(DISTINCT cs.id)::int as "totalSources",
+        COUNT(c.id)::int as "totalCitations",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'EARNED')::int as "earnedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'SOCIAL')::int as "socialCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'OWNED')::int as "ownedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mentionStatus" = 'MENTIONED')::int as "mentionedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mentionStatus" = 'UNDETECTED')::int as "undetectedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_1')::int as "tier1Count",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_2')::int as "tier2Count",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_3')::int as "tier3Count"
+      FROM "Citation" c
+      JOIN "CitationSource" cs ON cs.id = c."citationSourceId"
+      JOIN "Simulation" s ON s.id = c."simulationId"
+      LEFT JOIN "Prompt" p ON p.id = s."promptId"
+      WHERE ${whereClause}
+    `
+
+    return {
+      totalSources: stats?.totalSources || 0,
+      totalCitations: stats?.totalCitations || 0,
+      earnedCount: stats?.earnedCount || 0,
+      socialCount: stats?.socialCount || 0,
+      ownedCount: stats?.ownedCount || 0,
+      mentionedCount: stats?.mentionedCount || 0,
+      undetectedCount: stats?.undetectedCount || 0,
+      tier1Count: stats?.tier1Count || 0,
+      tier2Count: stats?.tier2Count || 0,
+      tier3Count: stats?.tier3Count || 0,
+    }
+  }
+
+  /**
+   * Get enhanced citation statistics including competitor visibility
+   */
+  async getEnhancedCitationStats(companyId: string, options?: {
+    days?: number
+    category?: string
+  }): Promise<{
+    totalSources: number
+    totalCitations: number
+    earnedCount: number
+    socialCount: number
+    ownedCount: number
+    mentionedCount: number
+    undetectedCount: number
+    companyMentionedInSources: number
+    competitorStats: Array<{
+      name: string
+      mentionCount: number
+      citationCount: number
+      shareOfVoice: number
+    }>
+  }> {
+    const { days, category } = options || {}
+
+    const sinceDate = typeof days === 'number' && days > 0
+      ? new Date(Date.now() - days * 24 * 60 * 60 * 1000)
+      : undefined
+
+    // Get basic citation stats
+    const [basicStats] = await prisma.$queryRaw<any[]>`
       SELECT
         COUNT(*)::int as "totalSources",
         SUM("citationCount")::int as "totalCitations",
@@ -769,15 +1134,156 @@ export class CitationService {
       WHERE "companyId" = ${companyId}
     `
 
-    return {
-      totalSources: stats?.totalSources || 0,
-      totalCitations: stats?.totalCitations || 0,
-      earnedCount: stats?.earnedCount || 0,
-      socialCount: stats?.socialCount || 0,
-      ownedCount: stats?.ownedCount || 0,
-      mentionedCount: stats?.mentionedCount || 0,
-      undetectedCount: stats?.undetectedCount || 0,
+    // Get simulations with citations to analyze competitor mentions
+    const simulationWhere: any = {
+      companyId,
+      citations: { some: {} }, // Only simulations that have citations
+      ...(sinceDate ? { createdAt: { gte: sinceDate } } : {}),
+      ...(category && category !== 'all' ? { prompt: { category } } : {}),
     }
+
+    const simulations = await prisma.simulation.findMany({
+      where: simulationWhere,
+      select: {
+        id: true,
+        mentionsCompany: true,
+        mentionsCompetitors: true,
+        citations: {
+          select: {
+            citationSourceId: true,
+          },
+        },
+      },
+    })
+
+    // Count sources where company is mentioned (based on simulation mentionsCompany)
+    const sourcesWithCompanyMention = new Set<string>()
+    const competitorMentionCounts = new Map<string, { mentionCount: number; citationSourceIds: Set<string> }>()
+
+    for (const sim of simulations) {
+      const citationSourceIds = sim.citations.map(c => c.citationSourceId)
+
+      // Track sources where company was mentioned
+      if (sim.mentionsCompany) {
+        citationSourceIds.forEach(id => sourcesWithCompanyMention.add(id))
+      }
+
+      // Track competitor mentions
+      const competitors = sim.mentionsCompetitors as Array<{ name: string; mentioned: boolean; position?: number }> | null
+      if (competitors && Array.isArray(competitors)) {
+        for (const comp of competitors) {
+          if (comp.mentioned) {
+            if (!competitorMentionCounts.has(comp.name)) {
+              competitorMentionCounts.set(comp.name, { mentionCount: 0, citationSourceIds: new Set() })
+            }
+            const entry = competitorMentionCounts.get(comp.name)!
+            entry.mentionCount++
+            citationSourceIds.forEach(id => entry.citationSourceIds.add(id))
+          }
+        }
+      }
+    }
+
+    // Calculate total citations for share of voice
+    const totalCitations = basicStats?.totalCitations || 0
+
+    // Build competitor stats sorted by mention count
+    const competitorStats = Array.from(competitorMentionCounts.entries())
+      .map(([name, data]) => ({
+        name,
+        mentionCount: data.mentionCount,
+        citationCount: data.citationSourceIds.size,
+        shareOfVoice: totalCitations > 0 ? Math.round((data.citationSourceIds.size / totalCitations) * 10000) / 100 : 0,
+      }))
+      .sort((a, b) => b.mentionCount - a.mentionCount)
+
+    return {
+      totalSources: basicStats?.totalSources || 0,
+      totalCitations: totalCitations,
+      earnedCount: basicStats?.earnedCount || 0,
+      socialCount: basicStats?.socialCount || 0,
+      ownedCount: basicStats?.ownedCount || 0,
+      mentionedCount: basicStats?.mentionedCount || 0,
+      undetectedCount: basicStats?.undetectedCount || 0,
+      companyMentionedInSources: sourcesWithCompanyMention.size,
+      competitorStats,
+    }
+  }
+
+  /**
+   * Validate a URL's accessibility (HTTP HEAD request)
+   */
+  async validateUrlAccessibility(url: string, timeoutMs = 10000): Promise<{
+    accessible: boolean
+    status?: number
+    error?: string
+  }> {
+    const fetchUrl = url.startsWith('http') ? url : `https://${url}`
+
+    try {
+      const response = await fetch(fetchUrl, {
+        method: 'HEAD',
+        headers: {
+          'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+
+      return {
+        accessible: response.ok,
+        status: response.status,
+      }
+    } catch (error) {
+      return {
+        accessible: false,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  /**
+   * Validate citations in bulk with parallel requests
+   */
+  async validateCitationsBulk(
+    citations: EnhancedCitationInput[],
+    options?: {
+      checkAccessibility?: boolean
+      parallelRequests?: number
+      timeoutMs?: number
+    }
+  ): Promise<Array<EnhancedCitationInput & { validation: { accessible: boolean; status?: number; error?: string } }>> {
+    const { checkAccessibility = true, parallelRequests = 10, timeoutMs = 10000 } = options || {}
+
+    if (!checkAccessibility) {
+      return citations.map(c => ({ ...c, validation: { accessible: true } }))
+    }
+
+    const results: Array<EnhancedCitationInput & { validation: { accessible: boolean; status?: number; error?: string } }> = []
+
+    // Process in batches to limit parallel requests
+    for (let i = 0; i < citations.length; i += parallelRequests) {
+      const batch = citations.slice(i, i + parallelRequests)
+      const batchResults = await Promise.all(
+        batch.map(async (citation) => {
+          const validation = await this.validateUrlAccessibility(citation.url, timeoutMs)
+          return { ...citation, validation }
+        })
+      )
+      results.push(...batchResults)
+    }
+
+    return results
+  }
+
+  /**
+   * Filter out broken/inaccessible citations
+   */
+  filterValidCitations(
+    citations: Array<EnhancedCitationInput & { validation: { accessible: boolean; status?: number; error?: string } }>
+  ): EnhancedCitationInput[] {
+    return citations
+      .filter(c => c.validation.accessible)
+      .map(({ validation, ...citation }) => citation)
   }
 
   /**
@@ -809,6 +1315,48 @@ export class CitationService {
   }
 
   /**
+   * Backfill trust tiers for existing citation sources
+   */
+  async backfillTrustTiers(companyId?: string): Promise<{ updated: number }> {
+    const where = companyId ? { companyId } : {}
+    const sources = await prisma.citationSource.findMany({
+      where,
+      select: { id: true, domain: true },
+    })
+
+    // Use batch AI classification for efficiency
+    const domains = [...new Set(sources.map(s => s.domain))]
+    const tierMap = await getDomainTrustTierBatch(domains)
+
+    let updated = 0
+    for (const source of sources) {
+      const tier = tierMap.get(source.domain) ?? TrustTier.TIER_3
+      await prisma.citationSource.update({
+        where: { id: source.id },
+        data: { trustTier: tier },
+      })
+      updated++
+    }
+
+    // Recalculate weighted shares after backfill
+    if (companyId) {
+      await this.recalculateShareOfVoice(companyId)
+    } else {
+      // If no companyId filter, get distinct company IDs
+      const allSources = await prisma.citationSource.findMany({
+        where: {},
+        select: { companyId: true },
+        distinct: ['companyId'],
+      })
+      for (const { companyId: cId } of allSources) {
+        await this.recalculateShareOfVoice(cId)
+      }
+    }
+
+    return { updated }
+  }
+
+  /**
    * Snapshot current counts for delta calculation (run periodically)
    */
   async snapshotCounts(companyId: string): Promise<void> {
@@ -816,7 +1364,8 @@ export class CitationService {
     await prisma.$executeRaw`
       UPDATE "CitationSource"
       SET "previousCount" = "citationCount",
-          "previousShare" = "shareOfVoice"
+          "previousShare" = "shareOfVoice",
+          "previousWeightedShare" = "weightedShare"
       WHERE "companyId" = ${companyId}
     `
   }

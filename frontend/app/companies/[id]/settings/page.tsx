@@ -41,6 +41,7 @@ export default function SettingsPage() {
         badge="Settings"
         title="Company Settings"
         subtitle="Configure scheduling, notifications, and preferences"
+        logoUrl={company?.logoUrl}
       />
       <div className="space-y-8">
         <SchedulerSettings companyId={companyId} />

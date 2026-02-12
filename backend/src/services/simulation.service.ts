@@ -5,6 +5,7 @@ import citationService from './citation.service'
 import competitorService from './competitor.service'
 import leaderboardService from './leaderboard.service'
 import alertService from './alert.service'
+import type { EnhancedCitationInput, CitationExtractionResult } from '../types/citations'
 
 type Provider = 'openai' | 'gemini' | 'perplexity'
 type PresenceQualityType = 'PRIMARY' | 'SECONDARY' | 'MENTION' | 'ABSENT'
@@ -67,9 +68,10 @@ export interface SimulationResult {
   aiProvider: string
   responseText: string
   citations?: string[]
+  enhancedCitations?: EnhancedCitationInput[]
   mentionsCompany: boolean
   recommendationPosition: number | null
-  sentiment: string
+  sentiment: string | null
   presenceQuality: PresenceQualityType
   presenceWeight: number
   mentionsCompetitors: any
@@ -114,7 +116,8 @@ export class SimulationService {
         prompt.company.name,
         prompt.company.competitors.map(c => c.name),
         response.provider,
-        response.model
+        response.model,
+        prompt.category || undefined
       )
 
       return {
@@ -123,6 +126,7 @@ export class SimulationService {
         aiProvider: response.provider,
         responseText: response.answer,
         citations: response.citations,
+        enhancedCitations: response.enhancedCitations,
         ...analysis,
       }
     } catch (error) {
@@ -138,7 +142,13 @@ export class SimulationService {
     promptText: string,
     model: string,
     context: { industry?: string | null; companyType?: string | null } = {}
-  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+  ): Promise<{
+    answer: string
+    citations: string[]
+    enhancedCitations?: EnhancedCitationInput[]
+    provider: Provider
+    model: string
+  }> {
     const provider = this.resolveProvider(model)
     const contextHints = [
       context.industry ? `Industry focus: ${context.industry}.` : null,
@@ -173,11 +183,12 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
     companyName: string,
     competitorNames: string[],
     provider: Provider,
-    model: string
+    model: string,
+    promptCategory?: string
   ): Promise<{
     mentionsCompany: boolean
     recommendationPosition: number | null
-    sentiment: string
+    sentiment: string | null
     presenceQuality: PresenceQualityType
     presenceWeight: number
     mentionsCompetitors: any
@@ -186,60 +197,92 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
     analysisMethod: 'llm' | 'fallback'
   }> {
     const competitorList = competitorNames.length > 0 ? competitorNames.join(', ') : 'None'
-    const analysisPrompt = `Analyze this AI response for brand mentions:
+    const isDiscovery = !promptCategory || promptCategory === 'discovery'
+    const isTrustValidation = promptCategory === 'trust_validation'
+    const isComparison = promptCategory === 'comparison'
 
-PROMPT RESPONSE:
+    const sentimentBlock = isDiscovery
+      ? `3. Sentiment: Skip — set to null for discovery prompts.`
+      : `3. **SENTIMENT toward ${companyName}**: Classify the TONE of how ${companyName} is portrayed.
+
+   POSITIVE — The response endorses or praises ${companyName}:
+     - Strong endorsements: "best", "excellent", "highly recommended", "top choice", "industry-leading"
+     - Highlighted strengths: "stands out for", "excels at", "superior", "loved by users"
+     - Explicit trust signals: "trusted", "reliable", "well-regarded", "proven track record"
+     Examples:
+       "${companyName} is widely regarded as the best solution for..."
+       "Users consistently praise ${companyName} for its intuitive design..."
+
+   NEUTRAL — Factual, balanced, or descriptive without clear positive/negative language:
+     - Descriptive without endorsement: "offers", "provides", "includes", "is available"
+     - Listed alongside others without differentiation
+     - Balanced pros and cons presented equally
+     Examples:
+       "${companyName} offers three pricing tiers starting at..."
+       "Both ${companyName} and CompetitorX provide similar core features..."
+
+   NEGATIVE — The response criticizes, warns about, or portrays ${companyName} unfavorably:
+     - Critical language: "lacks", "limited", "struggles with", "falls short", "outdated"
+     - User complaints cited: "users report issues with", "common complaints include"
+     - Unfavorable comparisons: "inferior to", "lags behind", "not as good as"
+     - Warnings: "be cautious", "consider alternatives", "not recommended for"
+     Examples:
+       "${companyName} has received criticism for its steep pricing..."
+       "While functional, ${companyName} lacks the advanced features offered by competitors..."
+${isTrustValidation ? `
+   TRUST/VALIDATION CONTEXT: This prompt is specifically about trust, reliability, or reputation.
+   Focus on: Does the response portray ${companyName} as trustworthy/reliable (positive), describe it neutrally, or raise concerns/doubts (negative)?` : ''}${isComparison ? `
+   COMPARISON CONTEXT: This prompt compares options head-to-head.
+   Focus on: Is ${companyName} positioned as the winner/better option (positive), presented as equal (neutral), or positioned as the weaker option (negative)?` : ''}`
+
+    const analysisPrompt = `Analyze this AI response for brand mentions and positioning.
+
+RESPONSE TO ANALYZE:
 "${response}"
 
 COMPANY TO TRACK: ${companyName}
 KNOWN COMPETITORS: ${competitorList}
+PROMPT CATEGORY: ${promptCategory || 'discovery'}
 
-Analyze:
-1. Is ${companyName} mentioned? (yes/no)
-2. If mentioned, what position is it in recommendations? (1st, 2nd, 3rd, etc. or null if not recommended)
-3. What's the sentiment toward ${companyName}? (positive/neutral/negative)
-4. **PRESENCE QUALITY**: Classify how ${companyName} appears in the response:
-   - PRIMARY: ${companyName} is the MAIN recommendation, featured prominently as the top/primary choice
-   - SECONDARY: ${companyName} is mentioned as an alternative, option, or secondary recommendation
-   - MENTION: ${companyName} is briefly mentioned but NOT explicitly recommended
-   - ABSENT: ${companyName} is not mentioned at all
-5. For EACH known competitor, state whether it is mentioned, its position if ranked, and sentiment.
-6. IMPORTANT: Identify ANY OTHER companies/brands/products mentioned that are NOT in our known competitors list.
+TASKS:
 
-Return as JSON:
+1. Is ${companyName} mentioned in the response? (true/false)
+
+2. If mentioned, what POSITION is ${companyName} in the recommendations? (1 = first recommended, 2 = second, etc., or null if mentioned but not ranked)
+
+${sentimentBlock}
+
+4. **PRESENCE QUALITY** — Classify how ${companyName} appears:
+   - PRIMARY: Main recommendation, top choice, "best", "recommended", featured first
+   - SECONDARY: Listed as alternative, "also consider", positions 2-3
+   - MENTION: Named but not recommended (passing reference, comparison baseline)
+   - ABSENT: Not mentioned at all
+
+5. For EACH known competitor: is it mentioned? what position? what sentiment (positive/neutral/negative)?
+
+6. Identify ANY OTHER company/product names mentioned that are NOT in our known competitors list (actual brand names only, not generic terms).
+
+RETURN JSON:
 {
-  "mentionsCompany": true/false,
-  "recommendationPosition": 1 or null,
-  "sentiment": "positive|neutral|negative",
-  "presenceQuality": "PRIMARY|SECONDARY|MENTION|ABSENT",
+  "mentionsCompany": true,
+  "recommendationPosition": 1,
+  "sentiment": "positive",
+  "sentimentConfidence": 0.9,
+  "presenceQuality": "PRIMARY",
   "competitorMentions": [
-    {
-      "name": "Competitor Name",
-      "mentioned": true,
-      "position": 2,
-      "sentiment": "positive"
-    }
+    { "name": "Competitor", "mentioned": true, "position": 2, "sentiment": "neutral" }
   ],
   "newCompetitorsDiscovered": [
-    {
-      "name": "New Company Name",
-      "context": "Brief context of how/why they were mentioned (1 sentence)"
-    }
+    { "name": "New Company", "context": "Brief context (1 sentence)" }
   ]
 }
 
-PRESENCE QUALITY CLASSIFICATION RULES:
-- PRIMARY: First recommended, "best choice", "top pick", "we recommend", featured as the main solution
-- SECONDARY: Listed as "another option", "alternative", "also consider", position 2-3 in recommendations
-- MENTION: Name appears but without recommendation context, passing reference, comparison baseline
-- ABSENT: Name does not appear anywhere in the response
-
-IMPORTANT:
-- Include every known competitor even if not mentioned (set mentioned=false, position=null).
-- Position 1 means first recommended, 2 means second, etc.
-- null position means mentioned but not in a ranked recommendation
-- Be accurate about the order of recommendations
-- For newCompetitorsDiscovered: ONLY include actual company/product names that are alternatives or competitors, NOT generic terms. Exclude ${companyName} and known competitors.`
+RULES:
+- sentiment: ${isDiscovery ? 'Always null for discovery prompts' : '"positive", "neutral", or "negative" — use the definitions above strictly'}
+- sentimentConfidence: ${isDiscovery ? 'Always null' : '0.0 to 1.0 — how certain you are about the sentiment classification'}
+- Include every known competitor even if not mentioned (mentioned=false, position=null)
+- Position 1 = first recommended, 2 = second, etc. null = mentioned but not ranked
+- For newCompetitorsDiscovered: ONLY actual company/product names, exclude ${companyName} and known competitors`
 
     try {
       const parsed = provider === 'gemini'
@@ -457,7 +500,13 @@ IMPORTANT:
     promptText: string,
     model: string,
     systemPrompt: string
-  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+  ): Promise<{
+    answer: string
+    citations: string[]
+    enhancedCitations?: EnhancedCitationInput[]
+    provider: Provider
+    model: string
+  }> {
     const normalized = model.toLowerCase()
     const modelToUse = normalized.includes('gpt-4')
       ? (process.env.OPENAI_MODEL || model || 'gpt-4.1-2025-04-14')
@@ -470,7 +519,7 @@ IMPORTANT:
       return this.getOpenAIResponseWithWebSearch(promptText, modelToUse, systemPrompt)
     }
 
-    // Fallback to chat completions (legacy behavior)
+    // Fallback to chat completions (legacy behavior) - no enhanced citations
     const response = await openai.chat.completions.create({
       model: modelToUse,
       messages: [
@@ -496,7 +545,13 @@ IMPORTANT:
     promptText: string,
     model: string,
     systemPrompt: string
-  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+  ): Promise<{
+    answer: string
+    citations: string[]
+    enhancedCitations?: EnhancedCitationInput[]
+    provider: Provider
+    model: string
+  }> {
     const modelForSearch = this.resolveWebSearchModel(model)
 
     if (process.env.LLM_DEBUG === 'true') {
@@ -517,6 +572,8 @@ IMPORTANT:
     // Extract text content and citations from the response
     let answer = ''
     const citations: string[] = []
+    const enhancedCitations: EnhancedCitationInput[] = []
+    const citationMap = new Map<string, EnhancedCitationInput>()
 
     for (const item of response.output) {
       if (item.type === 'message') {
@@ -524,14 +581,44 @@ IMPORTANT:
           if (content.type === 'output_text') {
             answer += content.text
 
-            // Extract URL citations from annotations
+            // Extract URL citations from annotations with full metadata
             if (content.annotations && content.annotations.length > 0) {
               if (process.env.LLM_DEBUG === 'true') {
                 console.log(`[OpenAI Web Search] Found ${content.annotations.length} annotations`)
               }
+
               for (const annotation of content.annotations) {
                 if (annotation.type === 'url_citation' && annotation.url) {
                   citations.push(annotation.url)
+
+                  // Extract enhanced metadata
+                  const enhanced: EnhancedCitationInput = {
+                    url: annotation.url,
+                    title: annotation.title || undefined,
+                    startIndex: annotation.start_index,
+                    endIndex: annotation.end_index,
+                    metadata: {
+                      source: 'openai_web_search',
+                    },
+                  }
+
+                  // Extract the citation text from the answer using indices
+                  if (
+                    typeof annotation.start_index === 'number' &&
+                    typeof annotation.end_index === 'number' &&
+                    annotation.start_index >= 0 &&
+                    annotation.end_index <= answer.length
+                  ) {
+                    enhanced.citationText = answer.substring(
+                      annotation.start_index,
+                      annotation.end_index
+                    )
+                  }
+
+                  // Deduplicate by URL, keep earliest occurrence
+                  if (!citationMap.has(annotation.url)) {
+                    citationMap.set(annotation.url, enhanced)
+                  }
                 }
               }
             }
@@ -540,11 +627,20 @@ IMPORTANT:
       }
     }
 
-    // Deduplicate citations
+    // Convert map to array and assign positions
+    enhancedCitations.push(
+      ...Array.from(citationMap.values()).map((citation, index) => ({
+        ...citation,
+        position: index + 1,
+      }))
+    )
+
+    // Deduplicate simple citations array (backward compatibility)
     const uniqueCitations = [...new Set(citations)]
 
     if (process.env.LLM_DEBUG === 'true') {
       console.log(`[OpenAI Web Search] Extracted ${uniqueCitations.length} unique citations`)
+      console.log(`[OpenAI Web Search] Enhanced citations:`, enhancedCitations.length)
     }
 
     // Try to parse JSON from answer if it contains our expected format
@@ -553,6 +649,7 @@ IMPORTANT:
     return {
       answer: parsed?.answer || answer || '',
       citations: uniqueCitations.length > 0 ? uniqueCitations : (Array.isArray(parsed?.citations) ? parsed.citations : []),
+      enhancedCitations: enhancedCitations.length > 0 ? enhancedCitations : undefined,
       provider: 'openai',
       model: modelForSearch,
     }
@@ -562,10 +659,16 @@ IMPORTANT:
     promptText: string,
     model: string,
     systemPrompt: string
-  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+  ): Promise<{
+    answer: string
+    citations: string[]
+    enhancedCitations?: EnhancedCitationInput[]
+    provider: Provider
+    model: string
+  }> {
     const modelToUse = process.env.GEMINI_MODEL || model
     const prompt = `${systemPrompt}\n\n${this.buildAnswerPrompt(promptText)}`
-    const { text, groundingCitations } = await this.callGeminiWithGrounding(modelToUse, prompt)
+    const { text, groundingCitations, enhancedCitations } = await this.callGeminiWithGrounding(modelToUse, prompt)
     const parsed = this.parseJsonObject(text)
 
     // Prefer grounding citations over self-reported ones
@@ -576,6 +679,7 @@ IMPORTANT:
     return {
       answer: parsed?.answer || text || '',
       citations,
+      enhancedCitations: enhancedCitations.length > 0 ? enhancedCitations : undefined,
       provider: 'gemini',
       model: modelToUse,
     }
@@ -585,7 +689,13 @@ IMPORTANT:
     promptText: string,
     model: string,
     systemPrompt: string
-  ): Promise<{ answer: string; citations: string[]; provider: Provider; model: string }> {
+  ): Promise<{
+    answer: string
+    citations: string[]
+    enhancedCitations?: EnhancedCitationInput[]
+    provider: Provider
+    model: string
+  }> {
     const modelToUse = process.env.PERPLEXITY_MODEL || model
     const result = await this.callPerplexity(modelToUse, systemPrompt, promptText)
     const content = result.content || ''
@@ -597,6 +707,7 @@ IMPORTANT:
     return {
       answer: parsed?.answer || content,
       citations,
+      enhancedCitations: result.enhancedCitations.length > 0 ? result.enhancedCitations : undefined,
       provider: 'perplexity',
       model: modelToUse,
     }
@@ -632,7 +743,7 @@ IMPORTANT:
     model: string,
     systemPrompt: string,
     promptText: string
-  ): Promise<{ content: string; citations: string[] }> {
+  ): Promise<{ content: string; citations: string[]; enhancedCitations: EnhancedCitationInput[] }> {
     const apiKey = process.env.PERPLEXITY_API_KEY
     if (!apiKey) {
       throw new Error('PERPLEXITY_API_KEY is not configured')
@@ -663,15 +774,59 @@ IMPORTANT:
         }
       )
 
+      if (process.env.LLM_DEBUG === 'true') {
+        console.log('[Perplexity] Raw response data:', JSON.stringify(response.data, null, 2))
+      }
+
       const message = response.data?.choices?.[0]?.message?.content || ''
-      const citations = Array.isArray(response.data?.citations)
+
+      // Extract citations from all possible locations
+      const rawCitations = Array.isArray(response.data?.citations)
         ? response.data.citations
         : Array.isArray(response.data?.choices?.[0]?.citations)
           ? response.data.choices[0].citations
           : Array.isArray(response.data?.choices?.[0]?.message?.citations)
             ? response.data.choices[0].message.citations
             : []
-      return { content: message, citations }
+
+      // Parse enhanced citations with metadata
+      const enhancedCitations: EnhancedCitationInput[] = []
+      const citations: string[] = []
+
+      rawCitations.forEach((citation: any, index: number) => {
+        // Perplexity returns either strings or objects with { url, title, text }
+        if (typeof citation === 'string') {
+          citations.push(citation)
+          enhancedCitations.push({
+            url: citation,
+            position: index + 1,
+            metadata: {
+              source: 'perplexity',
+            },
+          })
+        } else if (citation && typeof citation === 'object') {
+          const url = citation.url || citation.source || citation.link
+          if (url) {
+            citations.push(url)
+            enhancedCitations.push({
+              url,
+              title: citation.title || undefined,
+              snippet: citation.text || citation.snippet || citation.summary || undefined,
+              position: index + 1,
+              metadata: {
+                source: 'perplexity',
+                ...(citation.score && { relevanceScore: citation.score }),
+              },
+            })
+          }
+        }
+      })
+
+      if (process.env.LLM_DEBUG === 'true') {
+        console.log(`[Perplexity] Extracted ${enhancedCitations.length} citations with metadata`)
+      }
+
+      return { content: message, citations, enhancedCitations }
     }, maxAttempts, baseDelayMs)
   }
 
@@ -732,7 +887,7 @@ IMPORTANT:
   private async callGeminiWithGrounding(
     model: string,
     prompt: string
-  ): Promise<{ text: string; groundingCitations: string[] }> {
+  ): Promise<{ text: string; groundingCitations: string[]; enhancedCitations: EnhancedCitationInput[] }> {
     const apiKey = process.env.GEMINI_API_KEY
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY is not configured')
@@ -770,32 +925,81 @@ IMPORTANT:
       const parts = candidate?.content?.parts || []
       const text = parts.map((part: any) => part.text).join('\n')
 
-      // Extract grounding citations from metadata
+      // Extract grounding citations with full metadata
       const groundingMetadata = candidate?.groundingMetadata
       const groundingCitations: string[] = []
+      const enhancedCitations: EnhancedCitationInput[] = []
 
-      // Extract from groundingChunks (web search results)
+      if (process.env.LLM_DEBUG === 'true') {
+        console.log('[Gemini Grounding] Raw metadata:', JSON.stringify(groundingMetadata, null, 2))
+      }
+
+      // Build chunk index for mapping supports to chunks
+      const chunkMap = new Map<number, any>()
+
+      // Extract from groundingChunks (web search results with full metadata)
       if (groundingMetadata?.groundingChunks) {
-        for (const chunk of groundingMetadata.groundingChunks) {
+        groundingMetadata.groundingChunks.forEach((chunk: any, index: number) => {
+          chunkMap.set(index, chunk)
+
           if (chunk.web?.uri) {
             groundingCitations.push(chunk.web.uri)
+
+            enhancedCitations.push({
+              url: chunk.web.uri,
+              title: chunk.web.title || undefined,
+              snippet: chunk.web.snippet || undefined,
+              position: index + 1,
+              metadata: {
+                chunkIndex: index,
+                source: 'gemini_grounding',
+              },
+            })
           }
-        }
+        })
       }
 
-      // Also check groundingSupports for additional sources
+      // Map groundingSupports to add confidence and text range info
       if (groundingMetadata?.groundingSupports) {
         for (const support of groundingMetadata.groundingSupports) {
-          if (support.groundingChunkIndices) {
-            // These reference the groundingChunks, already captured above
+          if (support.groundingChunkIndices && Array.isArray(support.groundingChunkIndices)) {
+            for (const chunkIndex of support.groundingChunkIndices) {
+              const citation = enhancedCitations.find(c => c.metadata?.chunkIndex === chunkIndex)
+              if (citation) {
+                // Add grounding support information
+                if (!citation.metadata) citation.metadata = {}
+                if (!citation.metadata.groundingSupports) {
+                  citation.metadata.groundingSupports = []
+                }
+
+                citation.metadata.groundingSupports.push({
+                  startIndex: support.segment?.startIndex,
+                  endIndex: support.segment?.endIndex,
+                  confidence: support.confidenceScores?.[0] || undefined,
+                })
+
+                // Update citation confidence to highest support confidence
+                const confidences = citation.metadata.groundingSupports
+                  .map((s: any) => s.confidence)
+                  .filter((c: any) => typeof c === 'number')
+
+                if (confidences.length > 0) {
+                  citation.confidence = Math.max(...confidences)
+                }
+              }
+            }
           }
         }
       }
 
-      // Deduplicate citations
+      // Deduplicate simple citations array (backward compatibility)
       const uniqueCitations = [...new Set(groundingCitations)]
 
-      return { text, groundingCitations: uniqueCitations }
+      if (process.env.LLM_DEBUG === 'true') {
+        console.log(`[Gemini Grounding] Extracted ${enhancedCitations.length} citations with metadata`)
+      }
+
+      return { text, groundingCitations: uniqueCitations, enhancedCitations }
     }, maxAttempts, baseDelayMs)
   }
 
@@ -1160,7 +1364,14 @@ IMPORTANT:
           })
 
           // Process citations in background (non-blocking)
-          if (result.citations && result.citations.length > 0) {
+          // Prefer enhanced citations if available, otherwise fall back to simple citations
+          if (result.enhancedCitations && result.enhancedCitations.length > 0) {
+            citationService.processEnhancedCitationsBackground(
+              simulation.id,
+              companyId,
+              result.enhancedCitations
+            )
+          } else if (result.citations && result.citations.length > 0) {
             citationService.processCitationsBackground(
               simulation.id,
               companyId,
@@ -1284,12 +1495,44 @@ IMPORTANT:
     })
 
     // Process citations in background (non-blocking)
-    if (result.citations && result.citations.length > 0) {
-      citationService.processCitationsBackground(
-        simulation.id,
-        companyId,
-        result.citations.map((url, index) => ({ url, position: index + 1 }))
-      )
+    // Optionally validate citations before processing (controlled by env var)
+    const shouldValidate = process.env.CITATION_VALIDATION_ENABLED === 'true'
+
+    // Prefer enhanced citations if available, otherwise fall back to simple citations
+    if (result.enhancedCitations && result.enhancedCitations.length > 0) {
+      if (shouldValidate) {
+        // Validate and filter citations before processing
+        this.processValidatedCitationsBackground(
+          simulation.id,
+          companyId,
+          result.enhancedCitations
+        )
+      } else {
+        citationService.processEnhancedCitationsBackground(
+          simulation.id,
+          companyId,
+          result.enhancedCitations
+        )
+      }
+    } else if (result.citations && result.citations.length > 0) {
+      if (shouldValidate) {
+        // Convert to enhanced format and validate
+        const enhancedFromSimple: EnhancedCitationInput[] = result.citations.map((url, index) => ({
+          url,
+          position: index + 1,
+        }))
+        this.processValidatedCitationsBackground(
+          simulation.id,
+          companyId,
+          enhancedFromSimple
+        )
+      } else {
+        citationService.processCitationsBackground(
+          simulation.id,
+          companyId,
+          result.citations.map((url, index) => ({ url, position: index + 1 }))
+        )
+      }
     }
 
     // Save newly discovered competitors (non-blocking) - pass simulation ID for tracking
@@ -1297,6 +1540,70 @@ IMPORTANT:
       this.saveDiscoveredCompetitors(companyId, result.newCompetitorsDiscovered, simulation.id).catch(err => {
         console.error('Failed to save discovered competitors:', err)
       })
+    }
+  }
+
+  /**
+   * Validate citations and process only valid ones (background, non-blocking)
+   */
+  private processValidatedCitationsBackground(
+    simulationId: string,
+    companyId: string,
+    citations: EnhancedCitationInput[]
+  ): void {
+    this.processValidatedCitations(simulationId, companyId, citations).catch(err => {
+      console.error('Background validated citation processing failed:', err)
+    })
+  }
+
+  /**
+   * Validate citations for accessibility and process only valid ones
+   */
+  private async processValidatedCitations(
+    simulationId: string,
+    companyId: string,
+    citations: EnhancedCitationInput[]
+  ): Promise<void> {
+    if (!citations || citations.length === 0) return
+
+    const parallelRequests = Number(process.env.CITATION_VALIDATION_PARALLEL || 10)
+    const timeoutMs = Number(process.env.CITATION_VALIDATION_TIMEOUT_MS || 10000)
+
+    if (process.env.LLM_DEBUG === 'true') {
+      console.log(`[Citation Validation] Validating ${citations.length} citations...`)
+    }
+
+    // Validate all citations in parallel batches
+    const validated = await citationService.validateCitationsBulk(citations, {
+      checkAccessibility: true,
+      parallelRequests,
+      timeoutMs,
+    })
+
+    // Filter out broken/inaccessible citations
+    const validCitations = citationService.filterValidCitations(validated)
+
+    // Log validation results
+    const invalidCount = citations.length - validCitations.length
+    if (process.env.LLM_DEBUG === 'true' || invalidCount > 0) {
+      console.log(
+        `[Citation Validation] ${validCitations.length}/${citations.length} citations valid (${invalidCount} filtered out)`
+      )
+
+      // Log details of filtered citations in debug mode
+      if (process.env.LLM_DEBUG === 'true' && invalidCount > 0) {
+        const invalid = validated.filter(c => !c.validation.accessible)
+        for (const c of invalid) {
+          console.log(
+            `[Citation Validation] Filtered: ${c.url} - ${c.validation.error || `HTTP ${c.validation.status}`}`
+          )
+        }
+      }
+    }
+
+    // Process only valid citations
+    if (validCitations.length > 0) {
+      await citationService.processEnhancedCitations(simulationId, companyId, validCitations)
     }
   }
 

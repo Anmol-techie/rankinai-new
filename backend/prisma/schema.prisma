@@ -296,6 +296,9 @@ model CitationSource {
   previousCount    Int           @default(0)
   shareOfVoice     Float         @default(0)
   previousShare    Float         @default(0)
+  trustTier             TrustTier     @default(TIER_3)
+  weightedShare         Float         @default(0)
+  previousWeightedShare Float         @default(0)
   rank             Int?
   lastCheckedAt    DateTime?
   lastCitedAt      DateTime?
@@ -309,6 +312,7 @@ model CitationSource {
   @@index([companyId])
   @@index([domain])
   @@index([mediaType])
+  @@index([trustTier])
 }
 
 model Citation {
@@ -318,6 +322,7 @@ model Citation {
   url              String   @db.Text
   title            String?  @db.Text
   position         Int?     // position in the response (1st, 2nd, etc.)
+  metadata         Json?    // Enhanced metadata (snippet, providerMetadata, confidence, etc.)
   createdAt        DateTime @default(now())
 
   simulation     Simulation     @relation(fields: [simulationId], references: [id], onDelete: Cascade)
@@ -339,6 +344,12 @@ enum MentionStatus {
   UNDETECTED  // page exists but company not mentioned
   UNCHECKED   // not yet checked
   UNAVAILABLE // page couldn't be fetched
+}
+
+enum TrustTier {
+  TIER_1  // Major authoritative sources (3x weight)
+  TIER_2  // Quality industry sources (2x weight)
+  TIER_3  // Everything else (1x weight)
 }
 
 // Leaderboard snapshot for tracking rank changes over time

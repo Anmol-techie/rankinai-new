@@ -72,7 +72,10 @@ export class PromptService {
   /**
    * Generate prompts automatically based on company profile
    */
-  async generatePrompts(companyId: string): Promise<GeneratedPrompt[]> {
+  async generatePrompts(
+    companyId: string,
+    personasOverride?: Array<{ name: string; description?: string | null; country?: string | null }>
+  ): Promise<GeneratedPrompt[]> {
     try {
       // Get company data with personas
       const [company, personas] = await Promise.all([
@@ -98,7 +101,10 @@ export class PromptService {
       const analyzedData = company.analyzedData as any
 
       // Generate prompts using AI
-      const prompts = await this.callOpenAIForPrompts(company, analyzedData, personas)
+      const finalPersonas = Array.isArray(personasOverride) && personasOverride.length > 0
+        ? personasOverride
+        : personas
+      const prompts = await this.callOpenAIForPrompts(company, analyzedData, finalPersonas)
 
       return prompts
     } catch (error) {
@@ -272,13 +278,16 @@ export class PromptService {
 
     // Legacy location settings fallback
     const locationSettings = brandHub?.locationSettings || {}
-    const legacyLocations = Array.isArray(locationSettings.primaryLocations)
-      ? locationSettings.primaryLocations.filter(Boolean).join(', ')
-      : ''
+    const primaryLocations = Array.isArray(locationSettings.primaryLocations)
+      ? locationSettings.primaryLocations.filter(Boolean)
+      : []
 
-    // Determine final location string for prompts
-    const locationString = !isGlobal ? regionDisplayName : legacyLocations
-    const isLocationBased = !isGlobal || Boolean(locationSettings.isLocationBased)
+    // Determine final location string for prompts (prefer city-level locations if provided)
+    const locationList = primaryLocations.length > 0
+      ? primaryLocations
+      : (!isGlobal ? [regionDisplayName] : [])
+    const locationString = locationList.join(', ')
+    const isLocationBased = !isGlobal || primaryLocations.length > 0 || Boolean(locationSettings.isLocationBased)
 
     // Build rich persona descriptions from database
     const personaDescriptions = personas.length > 0

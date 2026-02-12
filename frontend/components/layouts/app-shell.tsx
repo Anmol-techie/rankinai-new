@@ -233,11 +233,13 @@ export function PageHeader({
   title,
   subtitle,
   actions,
+  logoUrl,
 }: {
   badge?: string
   title: string
   subtitle?: string
   actions?: ReactNode
+  logoUrl?: string | null
 }) {
   return (
     <div className="mb-10 relative z-10">
@@ -259,9 +261,22 @@ export function PageHeader({
               </div>
             )}
 
-            <h1 className="text-4xl md:text-5xl font-bold tracking-tight mb-2 text-transparent bg-clip-text bg-gradient-to-r from-slate-900 via-slate-800 to-slate-600 drop-shadow-sm">
-              {title}
-            </h1>
+            <div className="flex items-center gap-4 mb-2">
+              {logoUrl && (
+                <img
+                  src={logoUrl}
+                  alt=""
+                  className="w-12 h-12 md:w-14 md:h-14 rounded-2xl object-contain bg-white border border-slate-200 p-1.5 shadow-lg"
+                  onError={(e) => {
+                    const img = e.target as HTMLImageElement
+                    img.style.display = 'none'
+                  }}
+                />
+              )}
+              <h1 className="text-4xl md:text-5xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-slate-900 via-slate-800 to-slate-600 drop-shadow-sm">
+                {title}
+              </h1>
+            </div>
 
             {subtitle && (
               <p className="text-base text-slate-500 font-medium">

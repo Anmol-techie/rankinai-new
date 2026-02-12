@@ -27,11 +27,12 @@ router.post('/json-ld', async (req: AuthRequest, res, next) => {
 // Get citation sources for a company (Profound-style)
 router.get('/company/:companyId/sources', async (req: AuthRequest, res, next) => {
   try {
-    const { limit, mediaType, sortBy, days, category, diversify, maxPerDomain } = req.query
+    const { limit, mediaType, sortBy, days, category, diversify, maxPerDomain, trustTier } = req.query
 
     const sources = await citationService.getCitationSources(req.params.companyId, {
       limit: limit ? Number(limit) : 50,
       mediaType: mediaType ? (mediaType as MediaType) : undefined,
+      trustTier: trustTier ? String(trustTier).toUpperCase() : undefined,
       sortBy: (sortBy as 'rank' | 'count' | 'share') || 'rank',
       days: days ? Number(days) : undefined,
       category: category ? String(category) : undefined,
@@ -48,7 +49,26 @@ router.get('/company/:companyId/sources', async (req: AuthRequest, res, next) =>
 // Get citation statistics for a company
 router.get('/company/:companyId/stats', async (req: AuthRequest, res, next) => {
   try {
-    const stats = await citationService.getCitationStats(req.params.companyId)
+    const { days, category, mediaType } = req.query
+    const stats = await citationService.getCitationStats(req.params.companyId, {
+      days: days ? Number(days) : undefined,
+      category: category ? String(category) : undefined,
+      mediaType: mediaType ? (String(mediaType) as MediaType) : undefined,
+    })
+    res.json({ stats })
+  } catch (error) {
+    next(error)
+  }
+})
+
+// Get enhanced citation statistics with competitor visibility
+router.get('/company/:companyId/stats/enhanced', async (req: AuthRequest, res, next) => {
+  try {
+    const { days, category } = req.query
+    const stats = await citationService.getEnhancedCitationStats(req.params.companyId, {
+      days: days ? Number(days) : undefined,
+      category: category ? String(category) : undefined,
+    })
     res.json({ stats })
   } catch (error) {
     next(error)
@@ -89,6 +109,16 @@ router.post('/company/:companyId/recalculate', async (req: AuthRequest, res, nex
   try {
     await citationService.recalculateShareOfVoice(req.params.companyId)
     res.json({ message: 'Share of voice recalculated' })
+  } catch (error) {
+    next(error)
+  }
+})
+
+// Backfill trust tiers for existing sources
+router.post('/company/:companyId/backfill-tiers', async (req: AuthRequest, res, next) => {
+  try {
+    const result = await citationService.backfillTrustTiers(req.params.companyId)
+    res.json({ message: 'Trust tiers backfilled', ...result })
   } catch (error) {
     next(error)
   }

@@ -109,7 +109,7 @@ class RecommendationsService {
         companyId,
         createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
       },
-      include: { prompt: true },
+      include: { prompt: { select: { category: true } } },
       orderBy: { createdAt: 'desc' },
       take: 500,
     })
@@ -129,11 +129,18 @@ class RecommendationsService {
       }]
     }
 
-    // Calculate overall metrics
-    const mentionCount = simulations.filter(s => s.mentionsCompany).length
-    const mentionRate = (mentionCount / simulations.length) * 100
-    const avgPosition = this.calculateAvgPosition(simulations)
-    const sentimentBreakdown = this.calculateSentiment(simulations)
+    const discoverySims = simulations.filter(s => (s.prompt?.category || '').toLowerCase() === 'discovery')
+    const sentimentSims = simulations.filter(s =>
+      ['comparison', 'trust_validation'].includes((s.prompt?.category || '').toLowerCase())
+    )
+
+    // Calculate overall metrics (discovery only)
+    const mentionCount = discoverySims.filter(s => s.mentionsCompany).length
+    const mentionRate = discoverySims.length > 0 ? (mentionCount / discoverySims.length) * 100 : 0
+    const avgPosition = this.calculateAvgPosition(discoverySims)
+    const sentimentBreakdown = sentimentSims.length > 0
+      ? this.calculateSentiment(sentimentSims)
+      : { positive: 0, neutral: 0, negative: 0 }
 
     // 1. Check low visibility
     if (mentionRate < 30) {
@@ -153,7 +160,7 @@ class RecommendationsService {
         ],
         impact: `Improving visibility by 20% could increase organic AI referrals significantly`,
         effort: 'HIGH',
-        data: { mentionRate, mentionCount, totalSimulations: simulations.length },
+        data: { mentionRate, mentionCount, totalSimulations: discoverySims.length },
       })
     }
 
@@ -180,7 +187,7 @@ class RecommendationsService {
     }
 
     // 3. Check competitor dominance
-    const competitorMentions = this.analyzeCompetitorMentions(simulations)
+    const competitorMentions = this.analyzeCompetitorMentions(discoverySims)
     const dominantCompetitors = competitorMentions.filter(c => c.mentionRate > mentionRate + 10)
 
     if (dominantCompetitors.length > 0) {
@@ -206,7 +213,7 @@ class RecommendationsService {
     }
 
     // 4. Analyze topic gaps
-    const topicGaps = await this.findTopicGaps(companyId, simulations)
+    const topicGaps = await this.findTopicGaps(companyId, discoverySims)
     if (topicGaps.length > 0) {
       const topGap = topicGaps[0]
       recommendations.push({
@@ -252,7 +259,7 @@ class RecommendationsService {
     }
 
     // 6. Check for pricing info gap
-    const pricingGap = this.checkKeywordGap(simulations, GAP_DEFINITIONS.PRICING_MISSING.keywords)
+    const pricingGap = this.checkKeywordGap(discoverySims, GAP_DEFINITIONS.PRICING_MISSING.keywords)
     if (pricingGap.gapPercentage > 50) {
       recommendations.push({
         id: 'pricing-missing',

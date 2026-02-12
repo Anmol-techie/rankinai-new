@@ -238,6 +238,7 @@ export default function BrandHubPage() {
         badge="Brand Hub"
         title={`${company?.name} Profile`}
         subtitle="Keep your brand context, competitors, and topics aligned."
+        logoUrl={company?.logoUrl}
         actions={
           <div className="flex items-center gap-3">
             {lastUpdatedAt && (

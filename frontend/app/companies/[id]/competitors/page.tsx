@@ -30,6 +30,8 @@ export default function CompetitorsPage() {
   const [selectedCompetitor, setSelectedCompetitor] = useState<any>(null)
   const [competitorDetails, setCompetitorDetails] = useState<Record<string, any>>({})
   const [detailLoading, setDetailLoading] = useState(false)
+  const [showAllVisibility, setShowAllVisibility] = useState(false)
+  const [showAllClusters, setShowAllClusters] = useState(false)
 
   useEffect(() => {
     loadData()
@@ -133,6 +135,12 @@ export default function CompetitorsPage() {
     const comparison = competitorComparison.filter(comp => typeof comp.shareOfVoice === 'number')
     const deadZoneCount = comparison.filter(comp => (comp.mentions ?? 0) === 0).length
 
+    // Build a name->logoUrl lookup from the competitors array
+    const logoMap = new Map<string, string>()
+    competitors.forEach(c => {
+      if (c.name && c.logoUrl) logoMap.set(c.name.toLowerCase(), c.logoUrl)
+    })
+
     let closest = null as any
     if (companyShare !== null && comparison.length > 0) {
       closest = comparison.reduce((best, comp) => {
@@ -142,18 +150,20 @@ export default function CompetitorsPage() {
         }
         return best
       }, null as any)?.comp
+      if (closest) closest = { ...closest, logoUrl: logoMap.get(closest.name?.toLowerCase()) || null }
     }
 
-    const emerging = [...comparison]
+    let emerging = [...comparison]
       .filter(comp => typeof comp?.delta?.shareOfVoice === 'number' && comp.delta.shareOfVoice > 0)
       .sort((a, b) => (b.delta?.shareOfVoice ?? -Infinity) - (a.delta?.shareOfVoice ?? -Infinity))[0]
+    if (emerging) emerging = { ...emerging, logoUrl: logoMap.get(emerging.name?.toLowerCase()) || null }
 
     return {
       closest,
       emerging: emerging || null,
       deadZoneCount,
     }
-  }, [competitorComparison, sovMetrics])
+  }, [competitorComparison, sovMetrics, competitors])
 
   const competitorClusters = useMemo(() => {
     const sorted = [...competitorCards].sort((a, b) => {
@@ -288,7 +298,8 @@ export default function CompetitorsPage() {
       <PageHeader
         badge="Competitors"
         title={`${company?.name || 'Brand'} competitors`}
-        subtitle="These are not your assumed competitors. These are the competitors AI believes are relevant."
+        subtitle="Discovery prompts only. These are not your assumed competitors; these are the brands AI believes are relevant."
+        logoUrl={company?.logoUrl}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
@@ -341,11 +352,21 @@ export default function CompetitorsPage() {
                       </div>
                       <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Closest Competitor</span>
                     </div>
-                    <div className="text-xl font-bold text-slate-900">{highlights.closest?.name || '—'}</div>
+                    <div className="flex items-center gap-3">
+                      {highlights.closest?.logoUrl && (
+                        <img
+                          src={highlights.closest.logoUrl}
+                          alt={highlights.closest.name}
+                          className="w-10 h-10 rounded-xl object-contain bg-white border border-slate-200 p-1 shadow-sm"
+                          onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }}
+                        />
+                      )}
+                      <div className="text-xl font-bold text-slate-900">{highlights.closest?.name || '—'}</div>
+                    </div>
                     <p className="text-sm text-slate-500">
                       {highlights.closest && typeof sovMetrics?.shareOfVoice === 'number'
-                        ? `Within ${Math.abs((highlights.closest.shareOfVoice ?? 0) - sovMetrics.shareOfVoice).toFixed(1)}% SOV`
-                        : 'Compare share of voice to find your closest peer'}
+                        ? `Within ${Math.abs((highlights.closest.shareOfVoice ?? 0) - sovMetrics.shareOfVoice).toFixed(1)}% discovery SOV`
+                        : 'Compare discovery share of voice to find your closest peer'}
                     </p>
                   </CardContent>
                 </Card>
@@ -365,10 +386,20 @@ export default function CompetitorsPage() {
                       </div>
                       <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Emerging Competitor</span>
                     </div>
-                    <div className="text-xl font-bold text-slate-900">{highlights.emerging?.name || '—'}</div>
+                    <div className="flex items-center gap-3">
+                      {highlights.emerging?.logoUrl && (
+                        <img
+                          src={highlights.emerging.logoUrl}
+                          alt={highlights.emerging.name}
+                          className="w-10 h-10 rounded-xl object-contain bg-white border border-slate-200 p-1 shadow-sm"
+                          onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }}
+                        />
+                      )}
+                      <div className="text-xl font-bold text-slate-900">{highlights.emerging?.name || '—'}</div>
+                    </div>
                     <p className="text-sm text-slate-500">
                       {typeof highlights.emerging?.delta?.shareOfVoice === 'number'
-                        ? `+${highlights.emerging.delta.shareOfVoice.toFixed(1)}% SOV vs last week`
+                        ? `+${highlights.emerging.delta.shareOfVoice.toFixed(1)}% discovery SOV vs last week`
                         : 'No emerging competitor yet'}
                     </p>
                   </CardContent>
@@ -390,7 +421,7 @@ export default function CompetitorsPage() {
                       <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Dead-zone Competitors</span>
                     </div>
                     <div className="text-xl font-bold text-slate-900">{highlights.deadZoneCount}</div>
-                    <p className="text-sm text-slate-500">0 mentions in the last 7 days</p>
+                    <p className="text-sm text-slate-500">0 discovery mentions in the last 7 days</p>
                   </CardContent>
                 </Card>
               </motion.div>
@@ -416,7 +447,7 @@ export default function CompetitorsPage() {
                     </motion.div>
                     <div>
                       <h3 className="text-xl font-bold text-slate-900">Competitor Battle Arena</h3>
-                      <p className="text-sm text-slate-600 mt-1">Track rankings, win streaks, head-to-head battles, and discover new competitors from AI responses</p>
+                      <p className="text-sm text-slate-600 mt-1">Track discovery rankings, win streaks, head-to-head battles, and new competitors from AI responses</p>
                     </div>
                   </div>
                   <Link href={`/companies/${companyId}/leaderboard`}>
@@ -506,12 +537,15 @@ export default function CompetitorsPage() {
 
                 <ClusterSection
                   title="Direct replacements"
-                  description="Closest competitors with the most share-of-voice overlap."
+                  description="Closest competitors with the most discovery share-of-voice overlap."
                   competitors={competitorClusters.direct}
                   renderCompetitor={renderCompetitorCard}
                   icon={<Crown className="w-4 h-4" />}
                   iconColor="text-amber-600"
                   iconBg="bg-amber-500/10"
+                  showAll={showAllClusters}
+                  onToggleShowAll={() => setShowAllClusters(!showAllClusters)}
+                  maxInitial={10}
                 />
                 <ClusterSection
                   title="Indirect substitutes"
@@ -521,6 +555,9 @@ export default function CompetitorsPage() {
                   icon={<Target className="w-4 h-4" />}
                   iconColor="text-blue-600"
                   iconBg="bg-blue-500/10"
+                  showAll={showAllClusters}
+                  onToggleShowAll={() => setShowAllClusters(!showAllClusters)}
+                  maxInitial={10}
                 />
                 <ClusterSection
                   title="Peripheral brands"
@@ -530,6 +567,9 @@ export default function CompetitorsPage() {
                   icon={<Eye className="w-4 h-4" />}
                   iconColor="text-slate-600"
                   iconBg="bg-slate-500/10"
+                  showAll={showAllClusters}
+                  onToggleShowAll={() => setShowAllClusters(!showAllClusters)}
+                  maxInitial={10}
                 />
               </motion.section>
             )}
@@ -547,10 +587,26 @@ export default function CompetitorsPage() {
                       <TrendingUp className="w-5 h-5" />
                     </div>
                     <div>
-                      <h2 className="text-xl font-bold text-slate-900">Mention visibility</h2>
-                      <p className="text-sm text-slate-500">Rank changes, deltas, and first-position wins.</p>
+                      <h2 className="text-xl font-bold text-slate-900">Discovery visibility</h2>
+                      <p className="text-sm text-slate-500">Discovery prompts only. Rank changes, deltas, and first-position wins.</p>
                     </div>
                   </div>
+                  {comparisonRows.length > 10 && (
+                    <button
+                      onClick={() => setShowAllVisibility(!showAllVisibility)}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 transition-colors text-sm font-medium text-slate-700"
+                    >
+                      <span>{comparisonRows.length} brands</span>
+                      <svg
+                        className={`w-4 h-4 transition-transform ${showAllVisibility ? 'rotate-180' : ''}`}
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
                 {comparisonRows.length === 0 ? (
                   <div className="text-sm text-slate-500 text-center py-6">Run simulations to populate mention stats.</div>
@@ -560,13 +616,13 @@ export default function CompetitorsPage() {
                       <div className="grid grid-cols-[0.6fr_1.6fr_1fr_1fr_1fr_1fr] text-xs uppercase tracking-wide text-slate-400 pb-2 border-b border-slate-200">
                         <span>Rank</span>
                         <span>Brand</span>
-                        <span>Share of voice</span>
-                        <span>Mentions</span>
+                        <span>Discovery SOV</span>
+                        <span>Discovery mentions</span>
                         <span>First wins</span>
                         <span>Trend</span>
                       </div>
                       <div className="divide-y divide-slate-100">
-                        {comparisonRows.map(row => {
+                        {(showAllVisibility ? comparisonRows : comparisonRows.slice(0, 10)).map(row => {
                           const rankChange = typeof row.rankChange === 'number'
                             ? `${row.rankChange > 0 ? '↑' : row.rankChange < 0 ? '↓' : '→'}${Math.abs(row.rankChange)}`
                             : '—'
@@ -628,6 +684,34 @@ export default function CompetitorsPage() {
                         })}
                       </div>
                     </div>
+
+                    {!showAllVisibility && comparisonRows.length > 10 && (
+                      <div className="pt-4 mt-4 border-t border-slate-200">
+                        <button
+                          onClick={() => setShowAllVisibility(true)}
+                          className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors text-sm font-medium text-slate-700"
+                        >
+                          <span>Show all {comparisonRows.length} brands</span>
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
+
+                    {showAllVisibility && comparisonRows.length > 10 && (
+                      <div className="pt-4 mt-4 border-t border-slate-200">
+                        <button
+                          onClick={() => setShowAllVisibility(false)}
+                          className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors text-sm font-medium text-slate-700"
+                        >
+                          <span>Show less</span>
+                          <svg className="w-4 h-4 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </CardContent>
@@ -719,7 +803,7 @@ export default function CompetitorsPage() {
                 <>
                   <div className="grid grid-cols-2 gap-4">
                     <div className="rounded-lg border border-slate-200 p-3">
-                      <div className="text-xs text-slate-500">Share of voice</div>
+                      <div className="text-xs text-slate-500">Discovery SOV</div>
                       <div className="text-lg font-semibold text-slate-900">
                         {formatPercentage(selectedDetail.shareOfVoice ?? 0)}
                       </div>
@@ -733,7 +817,7 @@ export default function CompetitorsPage() {
                   </div>
 
                   <div>
-                    <h4 className="text-sm font-semibold text-slate-900 mb-3">Mentions by platform</h4>
+                    <h4 className="text-sm font-semibold text-slate-900 mb-3">Discovery mentions by platform</h4>
                     {selectedDetail.platforms?.length ? (
                       <div className="space-y-2">
                         {selectedDetail.platforms.slice(0, 6).map((platform: any) => (
@@ -754,7 +838,7 @@ export default function CompetitorsPage() {
                   </div>
 
                   <div>
-                    <h4 className="text-sm font-semibold text-slate-900 mb-3">Mentions by topic</h4>
+                    <h4 className="text-sm font-semibold text-slate-900 mb-3">Discovery mentions by topic</h4>
                     {selectedDetail.topics?.length ? (
                       <div className="space-y-2">
                         {selectedDetail.topics.slice(0, 6).map((topic: any) => (
@@ -807,6 +891,9 @@ function ClusterSection({
   icon,
   iconColor = 'text-slate-600',
   iconBg = 'bg-slate-500/10',
+  showAll = false,
+  onToggleShowAll,
+  maxInitial = 10,
 }: {
   title: string
   description: string
@@ -815,28 +902,72 @@ function ClusterSection({
   icon?: React.ReactNode
   iconColor?: string
   iconBg?: string
+  showAll?: boolean
+  onToggleShowAll?: () => void
+  maxInitial?: number
 }) {
+  const displayedCompetitors = showAll ? competitors : competitors.slice(0, maxInitial)
+  const hasMore = competitors.length > maxInitial
+
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-3">
-        {icon && (
-          <div className={`p-2 rounded-xl ${iconBg} ${iconColor}`}>
-            {icon}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          {icon && (
+            <div className={`p-2 rounded-xl ${iconBg} ${iconColor}`}>
+              {icon}
+            </div>
+          )}
+          <div>
+            <h3 className="text-lg font-bold text-slate-900">{title}</h3>
+            <p className="text-sm text-slate-500">{description}</p>
           </div>
-        )}
-        <div>
-          <h3 className="text-lg font-bold text-slate-900">{title}</h3>
-          <p className="text-sm text-slate-500">{description}</p>
         </div>
+        {hasMore && onToggleShowAll && (
+          <button
+            onClick={onToggleShowAll}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 transition-colors text-sm font-medium text-slate-700"
+          >
+            <span>{competitors.length} competitors</span>
+            <svg
+              className={`w-4 h-4 transition-transform ${showAll ? 'rotate-180' : ''}`}
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+        )}
       </div>
       {competitors.length === 0 ? (
         <div className="text-sm text-slate-400 border-2 border-dashed border-slate-200 rounded-xl p-6 text-center bg-slate-50/50">
           No competitors in this cluster yet.
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {competitors.map(renderCompetitor)}
-        </div>
+        <>
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {displayedCompetitors.map(renderCompetitor)}
+          </div>
+          {hasMore && onToggleShowAll && (
+            <div className="pt-2">
+              <button
+                onClick={onToggleShowAll}
+                className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors text-sm font-medium text-slate-700 border border-slate-200"
+              >
+                <span>{showAll ? 'Show less' : `Show all ${competitors.length} competitors`}</span>
+                <svg
+                  className={`w-4 h-4 transition-transform ${showAll ? 'rotate-180' : ''}`}
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )
@@ -930,11 +1061,11 @@ function CompetitorCard({
 
           <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50/80 border border-slate-100">
             <div className="text-center">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">SOV</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Disc SOV</div>
               <div className="text-lg font-bold text-slate-900">{formatPercentage(metrics?.shareOfVoice ?? 0)}</div>
             </div>
             <div className="text-center border-l border-r border-slate-200/50">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Mentions</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Disc mentions</div>
               <div className="text-lg font-bold text-slate-900">{metrics?.mentions ?? 0}</div>
             </div>
             <div className="text-center">

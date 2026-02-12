@@ -650,6 +650,7 @@ router.post('/:id/onboarding-answers', async (req: AuthRequest, res, next) => {
         geoFocus: z.string().optional(),
         competitors: z.string().optional(),
         targetRegions: z.array(z.string()).optional(),
+        targetLocations: z.array(z.string()).optional(),
         targetCustomer: z.string().optional(),
       }),
     })
@@ -668,11 +669,17 @@ router.post('/:id/onboarding-answers', async (req: AuthRequest, res, next) => {
     const analyzedData = (company.analyzedData as any) || {}
     const existingBrandHub = analyzedData.brandHub || {}
 
+    const cleanList = (items?: string[]) =>
+      Array.from(new Set((items || []).map(item => item.trim()).filter(Boolean)))
+
     // Determine target regions - default to GLOBAL if not provided
     const targetRegions = answers.targetRegions && answers.targetRegions.length > 0
-      ? answers.targetRegions
+      ? cleanList(answers.targetRegions)
       : ['GLOBAL']
+    const targetLocations = cleanList(answers.targetLocations)
     const primaryRegion = targetRegions[0] || 'GLOBAL'
+    const hasLocations = targetLocations.length > 0
+    const isLocationBased = !targetRegions.includes('GLOBAL') || hasLocations
 
     // Save user answers to brandHub
     const updatedBrandHub = {
@@ -684,14 +691,18 @@ router.post('/:id/onboarding-answers', async (req: AuthRequest, res, next) => {
         competitors: answers.competitors || '',
         targetCustomer: answers.targetCustomer || '',
         targetRegions,
+        targetLocations,
         submittedAt: new Date().toISOString(),
       },
       // Update location settings with selected regions
       locationSettings: {
         ...(existingBrandHub.locationSettings || {}),
-        primaryLocations: targetRegions,
+        primaryLocations: hasLocations ? targetLocations : targetRegions,
+        serviceAreas: hasLocations
+          ? targetRegions.filter(region => region !== 'GLOBAL')
+          : (existingBrandHub.locationSettings?.serviceAreas || []),
         primaryRegion,
-        isLocationBased: !targetRegions.includes('GLOBAL'),
+        isLocationBased,
       },
       updatedAt: new Date().toISOString(),
     }
@@ -751,22 +762,27 @@ router.post('/:id/finalize-onboarding', async (req: AuthRequest, res, next) => {
     })
 
     const { personas } = schema.parse(req.body)
+    const normalizedPersonas = personas
+      .map(p => ({
+        name: p.name?.trim() || '',
+        description: p.description?.trim() || '',
+        country: p.country || 'all',
+      }))
+      .filter(p => p.name.length > 0)
 
     // Delete existing personas and create new ones from user edits
     await prisma.persona.deleteMany({
       where: { companyId: req.params.id },
     })
 
-    if (personas.length > 0) {
+    if (normalizedPersonas.length > 0) {
       await prisma.persona.createMany({
-        data: personas
-          .filter(p => p.name?.trim())
-          .map(p => ({
-            companyId: req.params.id,
-            name: p.name.trim(),
-            description: p.description?.trim() || '',
-            country: p.country || 'all',
-          })),
+        data: normalizedPersonas.map(p => ({
+          companyId: req.params.id,
+          name: p.name,
+          description: p.description || '',
+          country: p.country || 'all',
+        })),
       })
     }
 
@@ -786,7 +802,7 @@ router.post('/:id/finalize-onboarding', async (req: AuthRequest, res, next) => {
             ...analyzedData,
             brandHub: {
               ...brandHub,
-              customerPersonas: personas.map(p => ({
+              customerPersonas: normalizedPersonas.map(p => ({
                 name: p.name,
                 description: p.description,
               })),
@@ -798,8 +814,8 @@ router.post('/:id/finalize-onboarding', async (req: AuthRequest, res, next) => {
     }
 
     // Generate prompts based on personas
-    console.log(`Generating prompts for company ${req.params.id} with ${personas.length} personas`)
-    const prompts = await promptService.generatePrompts(req.params.id)
+    console.log(`Generating prompts for company ${req.params.id} with ${normalizedPersonas.length} personas`)
+    const prompts = await promptService.generatePrompts(req.params.id, normalizedPersonas)
     await promptService.savePrompts(req.params.id, prompts)
     console.log(`Generated ${prompts?.length || 0} prompts`)
 

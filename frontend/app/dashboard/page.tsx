@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { motion } from 'framer-motion'
+import { motion, AnimatePresence } from 'framer-motion'
 import {
   Zap,
   LayoutDashboard,
@@ -30,6 +30,13 @@ import {
   Eye,
   X,
   Trash2,
+  Rocket,
+  LineChart,
+  Zap as ZapIcon,
+  Activity,
+  CheckCircle2,
+  AlertCircle,
+  ExternalLink,
 } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { getPlatformLabel } from '@/components/platform-icon'
@@ -41,6 +48,7 @@ export default function DashboardPage() {
   const [companies, setCompanies] = useState<any[]>([])
   const [selectedCompany, setSelectedCompany] = useState<any>(null)
   const [sovMetrics, setSovMetrics] = useState<any>(null)
+  const [summaryData, setSummaryData] = useState<any>(null)
   const [recentSimulations, setRecentSimulations] = useState<any[]>([])
   const [runHistory, setRunHistory] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
@@ -88,11 +96,12 @@ export default function DashboardPage() {
     if (!selectedCompany) return
 
     try {
-      const [sovResponse, simsResponse, runsResponse, discoveredResponse] = await Promise.all([
+      const [sovResponse, simsResponse, runsResponse, discoveredResponse, summaryResponse] = await Promise.all([
         api.get(`/analytics/company/${selectedCompany.id}/sov`).catch(() => ({ data: null })),
         api.get(`/simulations/company/${selectedCompany.id}/latest`).catch(() => ({ data: { simulations: [] } })),
         api.get(`/simulations/company/${selectedCompany.id}/runs?limit=5`).catch(() => ({ data: { runs: [] } })),
         api.get(`/leaderboard/company/${selectedCompany.id}/discovered`).catch(() => ({ data: [] })),
+        api.get(`/analytics/company/${selectedCompany.id}/summary?days=30`).catch(() => ({ data: null })),
       ])
 
       const runningRun = runsResponse.data.runs?.find((r: any) => r.status === 'RUNNING')
@@ -108,6 +117,7 @@ export default function DashboardPage() {
       }
 
       setSovMetrics(sovResponse.data)
+      setSummaryData(summaryResponse.data)
 
       setRecentSimulations(simsResponse.data.simulations || [])
       setRunHistory(runsResponse.data.runs || [])
@@ -205,6 +215,26 @@ export default function DashboardPage() {
     return (1 + Math.max(0, 100 - sovMetrics.firstPositionRate) / 40).toFixed(1)
   }, [sovMetrics])
 
+  const sentimentSummary = useMemo(() => {
+    if (!summaryData) return null
+    const trust = summaryData.trustFraming || { positive: 0, neutral: 0, negative: 0 }
+    const comp = summaryData.comparisonOutcomes || { wins: 0, ties: 0, losses: 0 }
+    const positive = (trust.positive || 0) + (comp.wins || 0)
+    const neutral = (trust.neutral || 0) + (comp.ties || 0)
+    const negative = (trust.negative || 0) + (comp.losses || 0)
+    const total = positive + neutral + negative
+    if (total === 0) return { positive: 0, neutral: 0, negative: 0, total: 0 }
+    return {
+      positive,
+      neutral,
+      negative,
+      total,
+      positivePct: (positive / total) * 100,
+      neutralPct: (neutral / total) * 100,
+      negativePct: (negative / total) * 100,
+    }
+  }, [summaryData])
+
   const getRunStatusConfig = (status?: string) => {
     switch (status) {
       case 'COMPLETED':
@@ -222,18 +252,18 @@ export default function DashboardPage() {
 
   const metrics = [
     {
-      label: 'Share of Voice',
+      label: 'Discovery Share of Voice',
       value: sovMetrics ? formatPercentage(sovMetrics.shareOfVoice) : '0.0%',
-      description: 'Across tracked AI answers',
+      description: 'Discovery prompts only',
       icon: BarChart3,
       color: 'from-blue-500 to-cyan-400',
       bg: 'bg-blue-500/10',
       text: 'text-blue-600',
     },
     {
-      label: 'First Position Rate',
+      label: 'Discovery First Position Rate',
       value: sovMetrics ? formatPercentage(sovMetrics.firstPositionRate) : '0.0%',
-      description: 'Mentioned first in answers',
+      description: 'Discovery prompts only',
       icon: Trophy,
       color: 'from-purple-500 to-pink-500',
       bg: 'bg-purple-500/10',
@@ -242,7 +272,7 @@ export default function DashboardPage() {
     {
       label: 'Avg. Position',
       value: avgPosition,
-      description: 'Average rank when mentioned',
+      description: 'Derived from discovery wins',
       icon: Target,
       color: 'from-amber-500 to-orange-400',
       bg: 'bg-amber-500/10',
@@ -251,7 +281,7 @@ export default function DashboardPage() {
     {
       label: 'Tracked Answers',
       value: sovMetrics ? String(sovMetrics.totalSimulations) : '0',
-      description: 'Last 7 days',
+      description: 'Discovery prompts, last 7 days',
       icon: Eye,
       color: 'from-emerald-500 to-teal-400',
       bg: 'bg-emerald-500/10',
@@ -269,28 +299,84 @@ export default function DashboardPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAFAFA]">
-        <div className="text-center space-y-4">
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-blue-50/30 to-indigo-50/20">
+        {/* Ambient Background */}
+        <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
+          <div className="absolute top-[-10%] left-[-5%] w-[600px] h-[600px] bg-gradient-to-br from-blue-400/20 to-indigo-400/20 rounded-full blur-[120px] animate-pulse" />
+          <div className="absolute top-[20%] right-[-10%] w-[500px] h-[500px] bg-gradient-to-bl from-purple-300/20 to-pink-300/20 rounded-full blur-[100px]" />
+        </div>
+
+        <div className="text-center space-y-6 relative z-10">
+          {/* Logo */}
+          <motion.div
+            initial={{ scale: 0.8, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            transition={{ duration: 0.5 }}
+            className="inline-flex items-center justify-center w-20 h-20 bg-gradient-to-br from-slate-900 to-slate-700 rounded-3xl shadow-2xl shadow-slate-900/30 mb-4"
+          >
+            <Zap className="w-10 h-10 text-white fill-current" />
+          </motion.div>
+
+          {/* Spinner */}
           <motion.div
             animate={{ rotate: 360 }}
             transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-            className="w-12 h-12 mx-auto"
+            className="w-16 h-16 mx-auto"
           >
-            <div className="w-full h-full rounded-full border-2 border-slate-200 border-t-blue-500" />
+            <div className="w-full h-full rounded-full border-4 border-slate-200 border-t-blue-500 shadow-lg" />
           </motion.div>
-          <p className="text-sm text-slate-500 font-medium">Loading your dashboard...</p>
+
+          {/* Loading Text */}
+          <div>
+            <motion.p
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.2 }}
+              className="text-lg font-bold text-slate-900 mb-2"
+            >
+              Loading your dashboard
+            </motion.p>
+            <motion.p
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 0.3 }}
+              className="text-sm text-slate-500 font-medium"
+            >
+              Preparing your AI visibility insights...
+            </motion.p>
+          </div>
+
+          {/* Loading Dots */}
+          <div className="flex items-center justify-center gap-2">
+            {[0, 1, 2].map((i) => (
+              <motion.div
+                key={i}
+                animate={{
+                  scale: [1, 1.5, 1],
+                  opacity: [0.3, 1, 0.3]
+                }}
+                transition={{
+                  duration: 1.5,
+                  repeat: Infinity,
+                  delay: i * 0.2,
+                  ease: "easeInOut"
+                }}
+                className="w-2 h-2 rounded-full bg-blue-500"
+              />
+            ))}
+          </div>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#FAFAFA] text-slate-900 font-sans antialiased selection:bg-blue-500/20 selection:text-blue-900 overflow-x-hidden flex">
-      {/* Ambient Background Mesh */}
+    <div className="min-h-screen w-full bg-gradient-to-br from-slate-50 via-blue-50/30 to-indigo-50/20 text-slate-900 font-sans antialiased selection:bg-blue-500/20 selection:text-blue-900 overflow-x-hidden flex">
+      {/* Enhanced Ambient Background */}
       <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
-        <div className="absolute top-[-20%] left-[-10%] w-[800px] h-[800px] bg-purple-200/30 rounded-full blur-[120px] mix-blend-multiply animate-pulse" />
-        <div className="absolute top-[-20%] right-[-10%] w-[600px] h-[600px] bg-blue-200/30 rounded-full blur-[100px] mix-blend-multiply" />
-        <div className="absolute bottom-[-20%] left-[20%] w-[600px] h-[600px] bg-pink-200/30 rounded-full blur-[100px] mix-blend-multiply" />
+        <div className="absolute top-[-10%] left-[-5%] w-[600px] h-[600px] bg-gradient-to-br from-blue-400/20 to-indigo-400/20 rounded-full blur-[120px] animate-pulse" />
+        <div className="absolute top-[20%] right-[-10%] w-[500px] h-[500px] bg-gradient-to-bl from-purple-300/20 to-pink-300/20 rounded-full blur-[100px]" />
+        <div className="absolute bottom-[-10%] left-[30%] w-[400px] h-[400px] bg-gradient-to-tr from-emerald-300/15 to-teal-300/15 rounded-full blur-[90px]" />
       </div>
 
       {/* Vertical Sidebar Navigation */}
@@ -370,156 +456,301 @@ export default function DashboardPage() {
 
         {/* Main Content */}
         <main className="max-w-[1400px] mx-auto px-6 py-10 relative z-10">
-        {/* Header */}
-        <div className="mb-12 relative z-10">
+        {/* Company Header Section */}
+        <div className="mb-10 relative z-10">
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, ease: 'easeOut' }}
-            className="relative"
+            transition={{ duration: 0.5 }}
+            className="flex items-center gap-5"
           >
-            <div className="absolute -top-10 -left-10 w-32 h-32 bg-blue-400/20 rounded-full blur-3xl" />
+            {/* Company Logo */}
+            {selectedCompany?.logoUrl ? (
+              <img
+                src={selectedCompany.logoUrl}
+                alt={selectedCompany.name}
+                className="w-14 h-14 rounded-2xl object-contain bg-white border border-slate-200 p-2 shadow-sm"
+                onError={(e) => {
+                  const img = e.target as HTMLImageElement
+                  img.style.display = 'none'
+                }}
+              />
+            ) : (
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">
+                {selectedCompany?.name?.substring(0, 2).toUpperCase() || 'AI'}
+              </div>
+            )}
 
-            <div className="flex items-center gap-2 mb-3">
-              <span className="px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-600 text-[11px] font-bold uppercase tracking-wider backdrop-blur-sm flex items-center gap-1.5">
-                <Sparkles className="w-3 h-3" />
-                Command Center
-              </span>
-            </div>
-
-            <div className="flex items-center gap-4 mb-2">
-              {selectedCompany?.logoUrl ? (
-                <img
-                  src={selectedCompany.logoUrl}
-                  alt={selectedCompany.name}
-                  className="w-16 h-16 md:w-20 md:h-20 rounded-2xl object-contain bg-white border border-slate-200 p-2 shadow-lg"
-                  onError={(e) => {
-                    const img = e.target as HTMLImageElement
-                    img.style.display = 'none'
-                  }}
-                />
-              ) : null}
-              <h1 className="text-5xl md:text-6xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-slate-900 via-slate-800 to-slate-600 drop-shadow-sm">
-                {selectedCompany?.name || 'Your Company'}
+            <div className="flex-1">
+              <h1 className="text-2xl font-bold text-slate-900 mb-1">
+                {selectedCompany?.name || 'Dashboard'}
               </h1>
+              <p className="text-sm text-slate-500">
+                Track how AI engines discover and recommend your brand
+              </p>
             </div>
 
-            <a
-              href={selectedCompany?.websiteUrl || '#'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-base text-slate-500 hover:text-blue-600 transition-colors font-medium flex items-center gap-1 group"
-            >
-              {selectedCompany?.websiteUrl || 'Visibility snapshot across AI answers'}
-              <span className="opacity-0 group-hover:opacity-100 transition-opacity">↗</span>
-            </a>
+            {selectedCompany?.websiteUrl && (
+              <a
+                href={selectedCompany.websiteUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hidden md:inline-flex items-center gap-2 text-sm text-slate-500 hover:text-blue-600 transition-colors"
+              >
+                <ExternalLink className="w-4 h-4" />
+                {selectedCompany.websiteUrl.replace(/^https?:\/\//, '')}
+              </a>
+            )}
           </motion.div>
 
-          {/* Company Pills */}
-          <div className="flex flex-wrap gap-3 mt-8">
-            {companies.map((company, index) => (
+          {/* Company Switcher Pills */}
+          {companies.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2 mt-6 pt-5 border-t border-slate-200/50">
+              <span className="text-xs font-medium text-slate-400 mr-2">
+                Switch company:
+              </span>
+              {companies.map((company) => (
+                <div key={company.id} className="relative group">
+                  <button
+                    onClick={() => setSelectedCompany(company)}
+                    className={`
+                      flex items-center gap-2 px-3 py-1.5 pr-7 rounded-lg text-sm font-medium transition-all border
+                      ${selectedCompany?.id === company.id
+                        ? 'bg-slate-900 text-white border-slate-800'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                      }
+                    `}
+                  >
+                    {company.logoUrl ? (
+                      <img
+                        src={company.logoUrl}
+                        alt={company.name}
+                        className="w-4 h-4 rounded object-contain"
+                        onError={(e) => {
+                          const img = e.target as HTMLImageElement
+                          img.style.display = 'none'
+                        }}
+                      />
+                    ) : (
+                      <span className={`w-4 h-4 rounded flex items-center justify-center text-[9px] font-bold ${
+                        selectedCompany?.id === company.id
+                          ? 'bg-white/20 text-white'
+                          : 'bg-blue-500 text-white'
+                      }`}>
+                        {company.name.substring(0, 2).toUpperCase()}
+                      </span>
+                    )}
+                    {company.name}
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setDeleteConfirm(company.id) }}
+                    className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity ${
+                      selectedCompany?.id === company.id
+                        ? 'text-white/60 hover:text-white'
+                        : 'text-slate-400 hover:text-red-500'
+                    }`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Quick Stats Overview */}
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.3 }}
+          className="mb-12"
+        >
+          {/* Estimated Data Warning */}
+          {sovMetrics?.isEstimated && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ delay: 0.9 }}
+              className="flex items-start gap-4 p-5 rounded-2xl bg-gradient-to-br from-amber-50 via-amber-50/80 to-orange-50/50 border-2 border-amber-200/50 backdrop-blur-sm mb-8 shadow-lg shadow-amber-500/10"
+            >
+              <div className="flex-shrink-0 w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center shadow-lg shadow-amber-500/30">
+                <AlertCircle className="w-6 h-6 text-white" />
+              </div>
+              <div className="flex-1">
+                <p className="font-bold text-amber-900 text-lg mb-1">AI-estimated baseline data</p>
+                <p className="text-sm text-amber-700 leading-relaxed">
+                  Run simulations to replace these estimates with real visibility measurements from AI engines.
+                </p>
+              </div>
+            </motion.div>
+          )}
+
+          {/* Performance Metrics Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+            {metrics.map((metric, index) => (
               <motion.div
-                key={company.id}
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: 0.2 + index * 0.05, type: 'spring' }}
-                className="relative group"
+                key={index}
+                initial={{ opacity: 0, y: 30, scale: 0.95 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{
+                  delay: 0.1 + index * 0.1,
+                  type: 'spring',
+                  stiffness: 200,
+                  damping: 20
+                }}
               >
-                <motion.button
-                  whileHover={{ scale: 1.05, y: -2 }}
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => setSelectedCompany(company)}
-                  className={`
-                    flex items-center gap-2 px-3 py-2 pr-8 rounded-xl text-xs font-semibold transition-all duration-300 border backdrop-blur-md shadow-sm
-                    ${selectedCompany?.id === company.id
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-lg shadow-slate-900/20'
-                      : 'bg-white/50 text-slate-600 border-white/60 hover:bg-white hover:border-blue-200 hover:text-blue-600 hover:shadow-md'
-                    }
-                  `}
-                >
-                  {company.logoUrl ? (
-                    <img
-                      src={company.logoUrl}
-                      alt={company.name}
-                      className="w-5 h-5 rounded object-contain"
-                      onError={(e) => {
-                        const img = e.target as HTMLImageElement
-                        img.style.display = 'none'
-                      }}
-                    />
-                  ) : (
-                    <span className="w-5 h-5 rounded bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white text-[9px] font-bold">
-                      {company.name.substring(0, 2).toUpperCase()}
-                    </span>
-                  )}
-                  {company.name}
-                </motion.button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); setDeleteConfirm(company.id) }}
-                  className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full opacity-0 group-hover:opacity-100 transition-all duration-200 ${
-                    selectedCompany?.id === company.id
-                      ? 'text-white/60 hover:text-white hover:bg-white/20'
-                      : 'text-slate-400 hover:text-red-500 hover:bg-red-50'
-                  }`}
-                >
-                  <X className="w-3 h-3" />
-                </button>
+                <Card hover className="group relative overflow-hidden h-full">
+                  {/* Gradient Overlay on Hover */}
+                  <div className={`absolute inset-0 bg-gradient-to-br ${metric.color} opacity-0 group-hover:opacity-5 transition-opacity duration-500`} />
+
+                  <div className="flex flex-col h-full justify-between relative z-10">
+                    {/* Icon and Indicator */}
+                    <div className="flex justify-between items-start mb-6">
+                      <motion.div
+                        whileHover={{ scale: 1.1, rotate: 5 }}
+                        transition={{ type: 'spring', stiffness: 400 }}
+                        className={`p-3.5 rounded-2xl ${metric.bg} backdrop-blur-sm shadow-lg group-hover:shadow-xl transition-shadow`}
+                      >
+                        <metric.icon className={`w-6 h-6 ${metric.text}`} />
+                      </motion.div>
+                      <motion.div
+                        initial={{ scale: 0 }}
+                        animate={{ scale: 1 }}
+                        transition={{ delay: 0.5 + index * 0.1, type: 'spring' }}
+                        className="flex items-center gap-1.5"
+                      >
+                        <Activity className="w-3.5 h-3.5 text-emerald-500 opacity-0 group-hover:opacity-100 transition-opacity" />
+                        <div className="w-2 h-2 rounded-full bg-slate-200 group-hover:bg-emerald-400 transition-all duration-500 group-hover:shadow-lg group-hover:shadow-emerald-400/50" />
+                      </motion.div>
+                    </div>
+
+                    {/* Value and Labels */}
+                    <div>
+                      <motion.div
+                        className="text-5xl font-black tracking-tight mb-2"
+                        whileHover={{ scale: 1.05 }}
+                        transition={{ type: 'spring', stiffness: 400 }}
+                      >
+                        <span className={`bg-clip-text text-transparent bg-gradient-to-r ${metric.color} drop-shadow-sm`}>
+                          {metric.value}
+                        </span>
+                      </motion.div>
+                      <div className="text-xs font-bold uppercase tracking-widest text-slate-400 mb-2 group-hover:text-slate-500 transition-colors">
+                        {metric.label}
+                      </div>
+                      <div className="text-sm text-slate-500 font-medium leading-snug">
+                        {metric.description}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Decorative Bottom Border */}
+                  <div className={`absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r ${metric.color} opacity-0 group-hover:opacity-100 transition-opacity duration-300`} />
+                </Card>
               </motion.div>
             ))}
           </div>
-        </div>
+        </motion.div>
 
-        {/* Estimated Data Warning */}
-        {sovMetrics?.isEstimated && (
+        {/* Sentiment Analysis */}
+        {sentimentSummary && sentimentSummary.total > 0 && (
           <motion.div
-            initial={{ opacity: 0, y: 10 }}
+            initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50/80 border border-amber-200/50 backdrop-blur-sm mb-8"
+            transition={{ delay: 0.5 }}
+            className="mb-12"
           >
-            <div className="flex-shrink-0 w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center">
-              <Sparkles className="w-4 h-4 text-amber-600" />
-            </div>
-            <div>
-              <p className="font-semibold text-amber-800">AI-estimated baseline</p>
-              <p className="text-sm text-amber-700">Run simulations to replace these estimates with measured visibility data.</p>
-            </div>
-          </motion.div>
-        )}
-
-        {/* Metrics Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
-          {metrics.map((metric, index) => (
-            <Card key={index} hover gradientBorder className="group">
-              <div className="flex flex-col h-full justify-between relative z-10">
-                <div className="flex justify-between items-start mb-4">
-                  <div className={`p-3 rounded-xl ${metric.bg} backdrop-blur-sm`}>
-                    <metric.icon className={`w-5 h-5 ${metric.text}`} />
-                  </div>
-                  <motion.div
-                    initial={{ scale: 0 }}
-                    animate={{ scale: 1 }}
-                    transition={{ delay: 0.5 + index * 0.1 }}
-                    className="w-2 h-2 rounded-full bg-slate-200 group-hover:bg-green-400 transition-colors duration-500"
-                  />
-                </div>
-
+            <Card className="overflow-hidden">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
                 <div>
-                  <div className="text-4xl font-bold tracking-tight mb-1">
-                    <span className={`bg-clip-text text-transparent bg-gradient-to-r ${metric.color}`}>
-                      {metric.value}
-                    </span>
+                  <div className="flex items-center gap-3 mb-2">
+                    <div className="p-2 rounded-xl bg-gradient-to-br from-indigo-500/10 to-purple-500/10">
+                      <TrendingUp className="w-5 h-5 text-indigo-600" />
+                    </div>
+                    <h2 className="text-2xl font-bold text-slate-900">Sentiment Analysis</h2>
                   </div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">
-                    {metric.label}
-                  </div>
-                  <div className="text-sm text-slate-500 font-medium">
-                    {metric.description}
-                  </div>
+                  <p className="text-sm text-slate-500 font-medium">Comparison outcomes + trust framing</p>
+                </div>
+                <div className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 border border-slate-200">
+                  <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Signals</span>
+                  <span className="text-lg font-bold text-slate-900">{sentimentSummary.total}</span>
                 </div>
               </div>
+
+              {/* Progress Bar */}
+              <div className="relative w-full h-4 rounded-full bg-slate-100 overflow-hidden mb-6 shadow-inner">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${sentimentSummary.positivePct ?? 0}%` }}
+                  transition={{ delay: 0.6, duration: 0.8, ease: 'easeOut' }}
+                  className="absolute left-0 top-0 h-full bg-gradient-to-r from-emerald-400 to-emerald-500 shadow-lg shadow-emerald-500/30"
+                />
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${sentimentSummary.neutralPct ?? 0}%` }}
+                  transition={{ delay: 0.7, duration: 0.8, ease: 'easeOut' }}
+                  className="absolute top-0 h-full bg-gradient-to-r from-slate-300 to-slate-400"
+                  style={{ left: `${sentimentSummary.positivePct ?? 0}%` }}
+                />
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${sentimentSummary.negativePct ?? 0}%` }}
+                  transition={{ delay: 0.8, duration: 0.8, ease: 'easeOut' }}
+                  className="absolute top-0 h-full bg-gradient-to-r from-rose-400 to-rose-500 shadow-lg shadow-rose-500/30"
+                  style={{ left: `${(sentimentSummary.positivePct ?? 0) + (sentimentSummary.neutralPct ?? 0)}%` }}
+                />
+              </div>
+
+              {/* Sentiment Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <motion.div
+                  whileHover={{ scale: 1.02, y: -2 }}
+                  transition={{ type: 'spring', stiffness: 300 }}
+                  className="text-center p-6 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50/50 border-2 border-emerald-200/50 shadow-lg shadow-emerald-500/10 cursor-pointer group"
+                >
+                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-500 text-white mb-3 shadow-lg shadow-emerald-500/30 group-hover:shadow-xl group-hover:shadow-emerald-500/40 transition-shadow">
+                    <CheckCircle2 className="w-6 h-6" />
+                  </div>
+                  <p className="text-4xl font-black text-emerald-700 mb-1">
+                    {(sentimentSummary.positivePct ?? 0).toFixed(1)}%
+                  </p>
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-600">Positive</p>
+                  <p className="text-sm text-emerald-600/80 mt-2 font-medium">{sentimentSummary.positive} signals</p>
+                </motion.div>
+
+                <motion.div
+                  whileHover={{ scale: 1.02, y: -2 }}
+                  transition={{ type: 'spring', stiffness: 300 }}
+                  className="text-center p-6 rounded-2xl bg-gradient-to-br from-slate-50 to-slate-100/50 border-2 border-slate-200/50 shadow-lg cursor-pointer group"
+                >
+                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-gradient-to-br from-slate-400 to-slate-500 text-white mb-3 shadow-lg shadow-slate-500/20 group-hover:shadow-xl group-hover:shadow-slate-500/30 transition-shadow">
+                    <Activity className="w-6 h-6" />
+                  </div>
+                  <p className="text-4xl font-black text-slate-700 mb-1">
+                    {(sentimentSummary.neutralPct ?? 0).toFixed(1)}%
+                  </p>
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-600">Neutral</p>
+                  <p className="text-sm text-slate-500 mt-2 font-medium">{sentimentSummary.neutral} signals</p>
+                </motion.div>
+
+                <motion.div
+                  whileHover={{ scale: 1.02, y: -2 }}
+                  transition={{ type: 'spring', stiffness: 300 }}
+                  className="text-center p-6 rounded-2xl bg-gradient-to-br from-rose-50 to-red-50/50 border-2 border-rose-200/50 shadow-lg shadow-rose-500/10 cursor-pointer group"
+                >
+                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-gradient-to-br from-rose-400 to-rose-500 text-white mb-3 shadow-lg shadow-rose-500/30 group-hover:shadow-xl group-hover:shadow-rose-500/40 transition-shadow">
+                    <AlertCircle className="w-6 h-6" />
+                  </div>
+                  <p className="text-4xl font-black text-rose-700 mb-1">
+                    {(sentimentSummary.negativePct ?? 0).toFixed(1)}%
+                  </p>
+                  <p className="text-xs font-bold uppercase tracking-wider text-rose-600">Negative</p>
+                  <p className="text-sm text-rose-600/80 mt-2 font-medium">{sentimentSummary.negative} signals</p>
+                </motion.div>
+              </div>
             </Card>
-          ))}
-        </div>
+          </motion.div>
+        )}
 
         {/* Two Column Layout */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
@@ -542,12 +773,37 @@ export default function DashboardPage() {
               </div>
 
               {recentSimulations.length === 0 ? (
-                <Card noPadding className="p-8 text-center border-2 border-dashed border-slate-200">
-                  <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center mx-auto mb-3">
-                    <Sparkles className="w-5 h-5 text-slate-400" />
-                  </div>
-                  <p className="text-sm text-slate-500 font-medium">Run simulations to populate this feed.</p>
-                </Card>
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ delay: 0.2 }}
+                >
+                  <Card noPadding className="p-12 text-center border-2 border-dashed border-slate-300/60 bg-gradient-to-br from-slate-50/50 to-blue-50/30">
+                    <motion.div
+                      animate={{
+                        y: [0, -10, 0],
+                        rotate: [0, 5, 0, -5, 0]
+                      }}
+                      transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
+                      className="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-gradient-to-br from-blue-500/10 to-indigo-500/10 border-2 border-blue-200/50 mx-auto mb-6"
+                    >
+                      <Rocket className="w-10 h-10 text-blue-500" />
+                    </motion.div>
+                    <h3 className="text-xl font-bold text-slate-900 mb-2">Ready to launch</h3>
+                    <p className="text-sm text-slate-500 font-medium max-w-md mx-auto mb-6">
+                      Run your first simulation to see how AI engines discover and recommend your brand
+                    </p>
+                    <motion.button
+                      whileHover={{ scale: 1.05 }}
+                      whileTap={{ scale: 0.95 }}
+                      onClick={runSimulations}
+                      className="inline-flex items-center gap-2 px-6 py-3 text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 rounded-xl hover:from-blue-700 hover:to-indigo-700 transition-all shadow-lg shadow-blue-500/30 hover:shadow-xl hover:shadow-blue-500/40"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      Run Your First Simulation
+                    </motion.button>
+                  </Card>
+                </motion.div>
               ) : (
                 <div className="space-y-4">
                   {recentSimulations.slice(0, 5).map((sim, index) => {
@@ -708,9 +964,20 @@ export default function DashboardPage() {
               </div>
 
               {discoveredCompetitors.length === 0 ? (
-                <Card noPadding className="p-6 text-center border-2 border-dashed border-slate-200">
-                  <p className="text-sm text-slate-500 font-medium">Run simulations to discover competitors</p>
-                </Card>
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                >
+                  <Card noPadding className="p-8 text-center border-2 border-dashed border-slate-300/60 bg-gradient-to-br from-slate-50/50 to-indigo-50/30">
+                    <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-500/10 to-purple-500/10 border-2 border-indigo-200/50 mx-auto mb-4">
+                      <Users className="w-8 h-8 text-indigo-500" />
+                    </div>
+                    <h4 className="text-sm font-bold text-slate-900 mb-2">No competitors yet</h4>
+                    <p className="text-xs text-slate-500 font-medium">
+                      Run simulations to discover trending competitors
+                    </p>
+                  </Card>
+                </motion.div>
               ) : (
                 <Card className="divide-y divide-slate-100/50" noPadding>
                   {discoveredCompetitors.slice(0, 5).map((comp, i) => {
@@ -759,69 +1026,148 @@ export default function DashboardPage() {
               )}
             </section>
 
-            {/* Next Actions */}
+            {/* Quick Actions */}
             <section>
-              <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide mb-4 flex items-center gap-2">
-                <div className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
-                Next actions
-              </h2>
-              <div className="space-y-3">
+              <div className="flex items-center gap-2 mb-4">
+                <motion.div
+                  animate={{ scale: [1, 1.2, 1] }}
+                  transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+                  className="w-2 h-2 rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 shadow-lg shadow-blue-500/50"
+                />
+                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+                  Quick Actions
+                </h2>
+              </div>
+              <div className="space-y-2.5">
                 {actions.map((action, i) => (
-                  <Link key={i} href={action.href}>
-                    <Card noPadding hover className="cursor-pointer group">
-                      <div className="p-4 flex items-center justify-between">
-                        <div className="flex gap-3">
-                          <div className={`p-2 rounded-lg ${action.bg} ${action.color} h-fit`}>
-                            <action.icon className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <div className="text-[13px] font-semibold text-slate-900 mb-0.5 group-hover:text-blue-600 transition-colors">
-                              {action.title}
+                  <motion.div
+                    key={i}
+                    initial={{ opacity: 0, x: -20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ delay: 0.1 * i }}
+                  >
+                    <Link href={action.href}>
+                      <Card noPadding hover className="cursor-pointer group relative overflow-hidden">
+                        {/* Hover Background Effect */}
+                        <div className={`absolute inset-0 ${action.bg} opacity-0 group-hover:opacity-100 transition-opacity duration-300`} />
+
+                        <div className="relative p-4 flex items-center justify-between">
+                          <div className="flex gap-3 items-center">
+                            <motion.div
+                              whileHover={{ rotate: 5, scale: 1.1 }}
+                              transition={{ type: 'spring', stiffness: 400 }}
+                              className={`p-2.5 rounded-xl ${action.bg} ${action.color} shadow-sm group-hover:shadow-md transition-shadow`}
+                            >
+                              <action.icon className="w-4 h-4" />
+                            </motion.div>
+                            <div>
+                              <div className="text-sm font-bold text-slate-900 mb-0.5 group-hover:text-blue-600 transition-colors">
+                                {action.title}
+                              </div>
+                              <div className="text-xs text-slate-500 font-medium leading-snug">
+                                {action.desc}
+                              </div>
                             </div>
-                            <div className="text-[12px] text-slate-500 font-medium">
-                              {action.desc}
-                            </div>
                           </div>
+                          <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-blue-500 transition-all opacity-0 group-hover:opacity-100 transform -translate-x-2 group-hover:translate-x-0 duration-300" />
                         </div>
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-blue-500 transition-colors opacity-0 group-hover:opacity-100 transform -translate-x-2 group-hover:translate-x-0 duration-300" />
-                      </div>
-                    </Card>
-                  </Link>
+                      </Card>
+                    </Link>
+                  </motion.div>
                 ))}
               </div>
             </section>
 
-            {/* Simulation Runs */}
+            {/* Recent Simulation Runs */}
             <section>
-              <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide mb-4">Simulation runs</h2>
+              <div className="flex items-center gap-2 mb-4">
+                <div className="p-1.5 rounded-lg bg-slate-100">
+                  <LineChart className="w-4 h-4 text-slate-600" />
+                </div>
+                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+                  Recent Runs
+                </h2>
+              </div>
+
               {runHistory.length === 0 ? (
-                <Card noPadding className="p-6 text-center border-2 border-dashed border-slate-200">
-                  <p className="text-sm text-slate-500 font-medium">No runs yet. Start a batch to track history.</p>
-                </Card>
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                >
+                  <Card noPadding className="p-8 text-center border-2 border-dashed border-slate-300/60 bg-gradient-to-br from-slate-50/50 to-slate-100/30">
+                    <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-slate-100 border-2 border-slate-200/50 mx-auto mb-4">
+                      <Activity className="w-8 h-8 text-slate-400" />
+                    </div>
+                    <h4 className="text-sm font-bold text-slate-900 mb-2">No runs yet</h4>
+                    <p className="text-xs text-slate-500 font-medium">
+                      Start a simulation to track history
+                    </p>
+                  </Card>
+                </motion.div>
               ) : (
-                <Card noPadding>
-                  <div className="divide-y divide-slate-100/50">
-                    {runHistory.map((run) => {
-                      const statusConfig = getRunStatusConfig(run.status)
-                      return (
-                        <div key={run.id} className="p-4 hover:bg-slate-50/50 transition-colors">
-                          <div className="flex items-center justify-between mb-2">
-                            <div className="text-[13px] font-semibold text-slate-900">
-                              {new Date(run.createdAt).toLocaleDateString('en-US', { day: '2-digit', month: '2-digit', year: 'numeric' })}
-                            </div>
-                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border uppercase tracking-wider ${statusConfig.bg} ${statusConfig.text} border-slate-200`}>
-                              {statusConfig.label}
-                            </span>
+                <Card noPadding className="divide-y divide-slate-100/50">
+                  {runHistory.map((run, index) => {
+                    const statusConfig = getRunStatusConfig(run.status)
+                    const completionRate = run.totalTasks > 0 ? (run.completedTasks / run.totalTasks) * 100 : 0
+
+                    return (
+                      <motion.div
+                        key={run.id}
+                        initial={{ opacity: 0, x: -10 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        transition={{ delay: index * 0.05 }}
+                        className="p-4 hover:bg-slate-50/80 transition-all duration-200 group cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="text-sm font-bold text-slate-900 group-hover:text-blue-600 transition-colors">
+                            {new Date(run.createdAt).toLocaleDateString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit'
+                            })}
                           </div>
-                          <div className="text-[11px] text-slate-500 font-medium flex items-center gap-2">
-                            <span>{run.completedTasks}/{run.totalTasks} tasks</span>
-                            <span className="w-1 h-1 rounded-full bg-slate-300" />
-                            <span>{run.models?.length || 0} models</span>
+                          <span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border uppercase tracking-wider ${statusConfig.bg} ${statusConfig.text} border-opacity-30 shadow-sm`}>
+                            {statusConfig.label}
+                          </span>
+                        </div>
+
+                        {/* Progress Bar */}
+                        <div className="mb-3">
+                          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{ width: `${completionRate}%` }}
+                              transition={{ duration: 0.5, ease: 'easeOut' }}
+                              className={`h-full ${
+                                run.status === 'COMPLETED' ? 'bg-gradient-to-r from-emerald-400 to-emerald-500' :
+                                run.status === 'COMPLETED_WITH_ERRORS' ? 'bg-gradient-to-r from-amber-400 to-amber-500' :
+                                run.status === 'FAILED' ? 'bg-gradient-to-r from-red-400 to-red-500' :
+                                'bg-gradient-to-r from-blue-400 to-blue-500'
+                              }`}
+                            />
                           </div>
                         </div>
-                      )
-                    })}
-                  </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 font-semibold">
+                          <div className="flex items-center gap-3">
+                            <span className="flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                              {run.completedTasks}/{run.totalTasks}
+                            </span>
+                            {run.failedTasks > 0 && (
+                              <span className="flex items-center gap-1.5 text-red-500">
+                                <AlertCircle className="w-3 h-3" />
+                                {run.failedTasks} failed
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-slate-400">{run.models?.length || 0} models</span>
+                        </div>
+                      </motion.div>
+                    )
+                  })}
                 </Card>
               )}
             </section>
@@ -831,53 +1177,82 @@ export default function DashboardPage() {
       </div>
 
       {/* Delete Confirmation Modal */}
-      {deleteConfirm && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[100]"
-          onClick={() => setDeleteConfirm(null)}
-        >
+      <AnimatePresence>
+        {deleteConfirm && (
           <motion.div
-            initial={{ opacity: 0, scale: 0.9, y: 20 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.9, y: 20 }}
-            className="bg-white border border-slate-200 rounded-2xl p-6 max-w-md mx-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center z-[100] p-4"
+            onClick={() => setDeleteConfirm(null)}
           >
-            <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center mx-auto mb-4">
-              <Trash2 className="w-6 h-6 text-red-600" />
-            </div>
-            <h3 className="text-lg font-bold text-center mb-2">Delete Company</h3>
-            <p className="text-slate-500 text-center mb-6">
-              Are you sure you want to delete{' '}
-              <span className="font-semibold text-slate-900">
-                {companies.find(c => c.id === deleteConfirm)?.name}
-              </span>
-              ? This will remove all data including prompts, simulations, and analytics.
-            </p>
-            <div className="flex gap-3">
-              <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => setDeleteConfirm(null)}
-                className="flex-1 px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors"
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 20 }}
+              transition={{ type: 'spring', stiffness: 300, damping: 30 }}
+              className="bg-white border-2 border-slate-200/50 rounded-3xl p-8 max-w-md w-full shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Warning Icon */}
+              <motion.div
+                initial={{ scale: 0 }}
+                animate={{ scale: 1 }}
+                transition={{ delay: 0.1, type: 'spring', stiffness: 200 }}
+                className="w-16 h-16 rounded-2xl bg-gradient-to-br from-red-500 to-red-600 flex items-center justify-center mx-auto mb-6 shadow-lg shadow-red-500/30"
               >
-                Cancel
-              </motion.button>
-              <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => handleDeleteCompany(deleteConfirm)}
-                className="flex-1 px-4 py-2 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl transition-colors"
-              >
-                Delete
-              </motion.button>
-            </div>
+                <Trash2 className="w-8 h-8 text-white" />
+              </motion.div>
+
+              {/* Title */}
+              <h3 className="text-2xl font-black text-center mb-3 text-slate-900">
+                Delete Company?
+              </h3>
+
+              {/* Description */}
+              <div className="bg-red-50/50 border border-red-100 rounded-xl p-4 mb-6">
+                <p className="text-sm text-slate-600 text-center leading-relaxed">
+                  You're about to permanently delete{' '}
+                  <span className="font-bold text-slate-900">
+                    {companies.find(c => c.id === deleteConfirm)?.name}
+                  </span>
+                  . This action cannot be undone.
+                </p>
+                <div className="mt-3 pt-3 border-t border-red-200/50 space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs text-red-700">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>All prompts and simulations will be deleted</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-red-700">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>Analytics and historical data will be lost</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Actions */}
+              <div className="flex gap-3">
+                <motion.button
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.98 }}
+                  onClick={() => setDeleteConfirm(null)}
+                  className="flex-1 px-5 py-3 text-sm font-bold text-slate-700 bg-slate-100 border-2 border-slate-200 rounded-xl hover:bg-slate-200 transition-all shadow-sm"
+                >
+                  Cancel
+                </motion.button>
+                <motion.button
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.98 }}
+                  onClick={() => handleDeleteCompany(deleteConfirm)}
+                  className="flex-1 px-5 py-3 text-sm font-bold text-white bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 rounded-xl transition-all shadow-lg shadow-red-500/30 hover:shadow-xl hover:shadow-red-500/40"
+                >
+                  Delete Forever
+                </motion.button>
+              </div>
+            </motion.div>
           </motion.div>
-        </motion.div>
-      )}
+        )}
+      </AnimatePresence>
     </div>
   )
 }

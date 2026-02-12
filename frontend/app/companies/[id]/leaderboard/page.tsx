@@ -117,6 +117,7 @@ export default function LeaderboardPage() {
   const tabParam = searchParams.get('tab')
   const initialTab = (tabParam === 'discovered' || tabParam === 'trends' || tabParam === 'battles') ? tabParam : 'leaderboard'
   const [activeTab, setActiveTab] = useState<'leaderboard' | 'trends' | 'battles' | 'discovered'>(initialTab)
+  const [showAllCompetitors, setShowAllCompetitors] = useState(false)
 
   useEffect(() => {
     loadData()
@@ -257,7 +258,8 @@ export default function LeaderboardPage() {
       <PageHeader
         badge="Leaderboard"
         title={`${company?.name || 'Your Brand'} leaderboard`}
-        subtitle="Track rank momentum, head-to-head battles, and newly discovered competitors."
+        subtitle="Discovery rankings plus comparison battles. Track rank momentum, head-to-head results, and newly discovered competitors."
+        logoUrl={company?.logoUrl}
         actions={
           <Button
             onClick={createSnapshot}
@@ -308,28 +310,28 @@ export default function LeaderboardPage() {
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                   <StatCard
                     icon="⚡"
-                    label="SCORE"
+                    label="DISCOVERY SCORE"
                     value={leaderboard.yourPosition.score.toString()}
                     change={null}
                     gradient="from-amber-400 to-orange-500"
                   />
                   <StatCard
                     icon="📊"
-                    label="SHARE OF VOICE"
+                    label="DISCOVERY SOV"
                     value={formatPercentage(leaderboard.yourPosition.shareOfVoice)}
                     change={leaderboard.weeklyChange.sovChange}
                     gradient="from-blue-400 to-indigo-500"
                   />
                   <StatCard
                     icon="💬"
-                    label="MENTIONS"
+                    label="DISCOVERY MENTIONS"
                     value={leaderboard.yourPosition.mentions.toString()}
                     change={leaderboard.weeklyChange.mentionsChange}
                     gradient="from-emerald-400 to-teal-500"
                   />
                   <StatCard
                     icon="🥇"
-                    label="FIRST WINS"
+                    label="FIRST WINS (DISCOVERY)"
                     value={leaderboard.yourPosition.firstPositions.toString()}
                     change={leaderboard.weeklyChange.firstPositionsChange}
                     gradient="from-purple-400 to-pink-500"
@@ -488,11 +490,29 @@ export default function LeaderboardPage() {
               <div className="p-6 border-b border-slate-200 flex items-center justify-between">
                 <div>
                   <h3 className="text-xl font-bold text-slate-900">Current Rankings</h3>
-                  <p className="text-sm text-slate-500">Live standings based on AI visibility metrics</p>
+                  <p className="text-sm text-slate-500">Discovery prompts only. Rank changes and first-position wins vs last week.</p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span className="text-xs font-semibold text-emerald-600">LIVE</span>
+                <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <span className="text-xs font-semibold text-emerald-600">LIVE</span>
+                  </div>
+                  {leaderboard.rankings.length > 5 && (
+                    <button
+                      onClick={() => setShowAllCompetitors(!showAllCompetitors)}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 transition-colors text-sm font-medium text-slate-700"
+                    >
+                      <span>{leaderboard.rankings.length} competitors</span>
+                      <svg
+                        className={`w-4 h-4 transition-transform ${showAllCompetitors ? 'rotate-180' : ''}`}
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -503,14 +523,14 @@ export default function LeaderboardPage() {
                       <th className="px-6 py-4 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">Rank</th>
                       <th className="px-6 py-4 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">Competitor</th>
                       <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Score</th>
-                      <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">SOV</th>
-                      <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Mentions</th>
+                      <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Disc SOV</th>
+                      <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Disc mentions</th>
                       <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">First Wins</th>
                       <th className="px-6 py-4 text-center text-xs font-semibold text-slate-400 uppercase tracking-wider">Trend</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {leaderboard.rankings.map((ranking) => {
+                    {(showAllCompetitors ? leaderboard.rankings : leaderboard.rankings.slice(0, 5)).map((ranking) => {
                       const rankTier = getRankTier(ranking.rank)
                       const change = getChangeIndicator(ranking.rankChange)
                       return (
@@ -599,12 +619,40 @@ export default function LeaderboardPage() {
                   Analyze more competitors to populate the leaderboard...
                 </div>
               )}
+
+              {!showAllCompetitors && leaderboard.rankings.length > 5 && (
+                <div className="p-4 border-t border-slate-200">
+                  <button
+                    onClick={() => setShowAllCompetitors(true)}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors text-sm font-medium text-slate-700"
+                  >
+                    <span>Show all {leaderboard.rankings.length} competitors</span>
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </button>
+                </div>
+              )}
+
+              {showAllCompetitors && leaderboard.rankings.length > 5 && (
+                <div className="p-4 border-t border-slate-200">
+                  <button
+                    onClick={() => setShowAllCompetitors(false)}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors text-sm font-medium text-slate-700"
+                  >
+                    <span>Show less</span>
+                    <svg className="w-4 h-4 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* SOV Chart */}
+            {/* Discovery SOV Chart */}
             {sovComparisonData.length > 1 && (
               <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-6">
-                <h3 className="text-lg font-bold text-slate-900 mb-6">Share of Voice Battle</h3>
+                <h3 className="text-lg font-bold text-slate-900 mb-6">Discovery SOV Battle</h3>
                 <div className="h-80">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={sovComparisonData} layout="vertical">
@@ -612,7 +660,7 @@ export default function LeaderboardPage() {
                       <XAxis type="number" domain={[0, 'auto']} tickFormatter={(v) => `${v.toFixed(0)}%`} stroke="#94a3b8" />
                       <YAxis type="category" dataKey="name" width={100} stroke="#94a3b8" />
                       <Tooltip
-                        formatter={(value: number) => [`${value.toFixed(1)}%`, 'SOV']}
+                        formatter={(value: number) => [`${value.toFixed(1)}%`, 'Disc SOV']}
                         contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px' }}
                         labelStyle={{ color: '#0f172a' }}
                       />
@@ -632,8 +680,8 @@ export default function LeaderboardPage() {
         {activeTab === 'trends' && (
           <div className="space-y-6">
             <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-6">
-              <h3 className="text-lg font-bold text-slate-900 mb-2">Your Rank Over Time</h3>
-              <p className="text-sm text-slate-500 mb-6">Track your position changes week by week</p>
+              <h3 className="text-lg font-bold text-slate-900 mb-2">Discovery Rank Over Time</h3>
+              <p className="text-sm text-slate-500 mb-6">Track your discovery position week by week</p>
               {rankTrendData.length === 0 ? (
                 <div className="text-center py-16 text-slate-400">
                   <span className="text-5xl mb-4 block">📊</span>
@@ -665,7 +713,7 @@ export default function LeaderboardPage() {
             {firstPosStats && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-6">
-                  <h3 className="text-lg font-bold text-slate-900 mb-6">First Position Wins</h3>
+                  <h3 className="text-lg font-bold text-slate-900 mb-6">Discovery First Position Wins</h3>
                   <div className="h-64">
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
@@ -689,12 +737,12 @@ export default function LeaderboardPage() {
                   </div>
                   <div className="text-center mt-4">
                     <div className="text-4xl font-black bg-gradient-to-r from-emerald-400 to-teal-400 bg-clip-text text-transparent">{firstPosStats.total}</div>
-                    <div className="text-sm text-slate-500">Total First Position Wins</div>
+                    <div className="text-sm text-slate-500">Total discovery first-position wins</div>
                   </div>
                 </div>
 
                 <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-6">
-                  <h3 className="text-lg font-bold text-slate-900 mb-6">Win Rate by Topic</h3>
+                  <h3 className="text-lg font-bold text-slate-900 mb-6">Discovery win rate by topic</h3>
                   <div className="space-y-3 max-h-72 overflow-y-auto pr-2">
                     {firstPosStats.byTopic.slice(0, 8).map((topic) => {
                       const rate = topic.total > 0 ? (topic.wins / topic.total) * 100 : 0
@@ -727,7 +775,7 @@ export default function LeaderboardPage() {
                 <span className="text-3xl">⚔️</span>
                 <div>
                   <h3 className="text-xl font-bold text-slate-900">Head-to-Head Battles</h3>
-                  <p className="text-sm text-slate-500">Direct comparison against each competitor</p>
+                  <p className="text-sm text-slate-500">Comparison prompts only. Direct comparison against each competitor.</p>
                 </div>
               </div>
 
