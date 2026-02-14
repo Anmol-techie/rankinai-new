@@ -113,7 +113,7 @@ export function OverviewTab({ companyId, summaryData, sovHistory, alerts, onSele
         <div className="lg:col-span-3">
           <div className="grid gap-4 grid-cols-2">
             <MetricTile
-              label="Share of Voice"
+              label="Visibility Rate"
               value={`${summaryData.legacyShareOfVoice}%`}
               icon={<BarChart3 className="w-5 h-5" />}
             />
@@ -123,7 +123,7 @@ export function OverviewTab({ companyId, summaryData, sovHistory, alerts, onSele
               icon={<MessageCircle className="w-5 h-5" />}
             />
             <MetricTile
-              label="First Position Rate"
+              label="First Choice Rate"
               value={`${summaryData.firstPositionRate}%`}
               icon={<Trophy className="w-5 h-5" />}
             />

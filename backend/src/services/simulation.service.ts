@@ -72,6 +72,10 @@ export interface SimulationResult {
   mentionsCompany: boolean
   recommendationPosition: number | null
   sentiment: string | null
+  sentimentConfidence: number | null
+  sentimentEvidence: string[]
+  comparisonOutcome: string | null
+  evidenceQuotes: { company: string[]; competitors: Array<{ name: string; quotes: string[] }> } | null
   presenceQuality: PresenceQualityType
   presenceWeight: number
   mentionsCompetitors: any
@@ -84,9 +88,21 @@ export class SimulationService {
   private providerLastCall: Record<string, number> = {}
 
   /**
-   * Run a simulation for a specific prompt
+   * Run a simulation for a specific prompt.
+   * Optionally accepts a pre-fetched AI response to avoid redundant web-search
+   * calls when running multiple stability runs for the same prompt+model pair.
    */
-  async runSimulation(promptId: string, model: string = 'gpt-4.1-2025-04-14'): Promise<SimulationResult> {
+  async runSimulation(
+    promptId: string,
+    model: string = 'gpt-4.1-2025-04-14',
+    cachedResponse?: {
+      answer: string
+      citations: string[]
+      enhancedCitations?: EnhancedCitationInput[]
+      provider: Provider
+      model: string
+    }
+  ): Promise<SimulationResult> {
     try {
       // Get prompt and company data
       const prompt = await prisma.prompt.findUnique({
@@ -104,10 +120,11 @@ export class SimulationService {
         throw new Error('Prompt not found')
       }
 
-      const analyzedData = (prompt.company.analyzedData as any) || {}
-      const response = await this.getAIResponse(prompt.promptText, model, {
-        industry: analyzedData.industry || prompt.company.industry,
-        companyType: analyzedData.companyType,
+      // Reuse cached response if provided (avoids duplicate web-search calls),
+      // otherwise fetch a fresh one.
+      const response = cachedResponse ?? await this.getAIResponse(prompt.promptText, model, {
+        industry: (prompt.company.analyzedData as any)?.industry || prompt.company.industry,
+        companyType: (prompt.company.analyzedData as any)?.companyType,
       })
 
       // Analyze response
@@ -136,12 +153,47 @@ export class SimulationService {
   }
 
   /**
+   * Fetch just the AI response for a prompt (web search / grounded call).
+   * Used to pre-fetch once and share across multiple stability runs.
+   * Pass useWebSearch=false to skip web search and use cheaper chat completions.
+   */
+  async fetchAIResponse(
+    promptId: string,
+    model: string = 'gpt-4.1-2025-04-14',
+    useWebSearch: boolean = true
+  ): Promise<{
+    answer: string
+    citations: string[]
+    enhancedCitations?: EnhancedCitationInput[]
+    provider: Provider
+    model: string
+  }> {
+    const prompt = await prisma.prompt.findUnique({
+      where: { id: promptId },
+      include: {
+        company: true,
+      },
+    })
+
+    if (!prompt) {
+      throw new Error('Prompt not found')
+    }
+
+    const analyzedData = (prompt.company.analyzedData as any) || {}
+    return this.getAIResponse(prompt.promptText, model, {
+      industry: analyzedData.industry || prompt.company.industry,
+      companyType: analyzedData.companyType,
+    }, useWebSearch)
+  }
+
+  /**
    * Get AI response for a prompt
    */
   private async getAIResponse(
     promptText: string,
     model: string,
-    context: { industry?: string | null; companyType?: string | null } = {}
+    context: { industry?: string | null; companyType?: string | null } = {},
+    useWebSearch: boolean = true
   ): Promise<{
     answer: string
     citations: string[]
@@ -172,7 +224,7 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
       return this.getPerplexityResponse(promptText, model, systemPrompt)
     }
 
-    return this.getOpenAIResponse(promptText, model, systemPrompt)
+    return this.getOpenAIResponse(promptText, model, systemPrompt, useWebSearch)
   }
 
   /**
@@ -189,6 +241,10 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
     mentionsCompany: boolean
     recommendationPosition: number | null
     sentiment: string | null
+    sentimentConfidence: number | null
+    sentimentEvidence: string[]
+    comparisonOutcome: string | null
+    evidenceQuotes: { company: string[]; competitors: Array<{ name: string; quotes: string[] }> } | null
     presenceQuality: PresenceQualityType
     presenceWeight: number
     mentionsCompetitors: any
@@ -197,92 +253,145 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
     analysisMethod: 'llm' | 'fallback'
   }> {
     const competitorList = competitorNames.length > 0 ? competitorNames.join(', ') : 'None'
-    const isDiscovery = !promptCategory || promptCategory === 'discovery'
-    const isTrustValidation = promptCategory === 'trust_validation'
-    const isComparison = promptCategory === 'comparison'
 
-    const sentimentBlock = isDiscovery
-      ? `3. Sentiment: Skip — set to null for discovery prompts.`
-      : `3. **SENTIMENT toward ${companyName}**: Classify the TONE of how ${companyName} is portrayed.
+    const sentimentMode = promptCategory === 'trust_validation' ? 'trust_only' : 'null'
+    const comparisonMode = promptCategory === 'comparison' ? 'outcome_required' : 'outcome_null'
 
-   POSITIVE — The response endorses or praises ${companyName}:
-     - Strong endorsements: "best", "excellent", "highly recommended", "top choice", "industry-leading"
-     - Highlighted strengths: "stands out for", "excels at", "superior", "loved by users"
-     - Explicit trust signals: "trusted", "reliable", "well-regarded", "proven track record"
-     Examples:
-       "${companyName} is widely regarded as the best solution for..."
-       "Users consistently praise ${companyName} for its intuitive design..."
-
-   NEUTRAL — Factual, balanced, or descriptive without clear positive/negative language:
-     - Descriptive without endorsement: "offers", "provides", "includes", "is available"
-     - Listed alongside others without differentiation
-     - Balanced pros and cons presented equally
-     Examples:
-       "${companyName} offers three pricing tiers starting at..."
-       "Both ${companyName} and CompetitorX provide similar core features..."
-
-   NEGATIVE — The response criticizes, warns about, or portrays ${companyName} unfavorably:
-     - Critical language: "lacks", "limited", "struggles with", "falls short", "outdated"
-     - User complaints cited: "users report issues with", "common complaints include"
-     - Unfavorable comparisons: "inferior to", "lags behind", "not as good as"
-     - Warnings: "be cautious", "consider alternatives", "not recommended for"
-     Examples:
-       "${companyName} has received criticism for its steep pricing..."
-       "While functional, ${companyName} lacks the advanced features offered by competitors..."
-${isTrustValidation ? `
-   TRUST/VALIDATION CONTEXT: This prompt is specifically about trust, reliability, or reputation.
-   Focus on: Does the response portray ${companyName} as trustworthy/reliable (positive), describe it neutrally, or raise concerns/doubts (negative)?` : ''}${isComparison ? `
-   COMPARISON CONTEXT: This prompt compares options head-to-head.
-   Focus on: Is ${companyName} positioned as the winner/better option (positive), presented as equal (neutral), or positioned as the weaker option (negative)?` : ''}`
-
-    const analysisPrompt = `Analyze this AI response for brand mentions and positioning.
+    const analysisPrompt = `Analyze this AI response for brand mentions, ranking, trust sentiment, and evidence.
 
 RESPONSE TO ANALYZE:
 "${response}"
 
 COMPANY TO TRACK: ${companyName}
+COMPANY ALIASES (treat as same brand if present): []
 KNOWN COMPETITORS: ${competitorList}
 PROMPT CATEGORY: ${promptCategory || 'discovery'}
 
+DEFINITIONS:
+
+A) MENTION
+- "mentioned" means the exact brand name OR any alias appears in the response text as a substring.
+- If you are not sure, set mentioned=false (do not guess).
+
+B) RANK / POSITION
+- Only assign a numeric recommendationPosition if the response has EXPLICIT ordering cues:
+  - numbered/bulleted ranking ("1.", "2.", "Top pick", "Best", "Runner-up", "Second")
+  - explicit comparative ordering ("I recommend X first", "X is the best choice", "top choice is X")
+- If the brand is mentioned but there is no explicit ordering, set recommendationPosition = null.
+- Do NOT infer rank from sentence order or the order of a plain list unless it is clearly presented as a ranking.
+
+C) PRESENCE QUALITY (company + competitors)
+- PRIMARY: presented as main recommendation / top choice (often position 1 OR explicit "best/top pick"/"recommended first")
+- SECONDARY: presented as an alternative / also-consider (often position 2-3 OR explicit "also consider"/"another good option")
+- MENTION: named but not recommended (passing reference, baseline comparison, factual mention without endorsement)
+- ABSENT: not mentioned
+
+Consistency rules:
+- If mentioned=false => presenceQuality must be "ABSENT" and position must be null.
+- If presenceQuality="ABSENT" => mentioned must be false.
+- If presenceQuality="PRIMARY" => mentioned must be true.
+- If recommendationPosition is a number => mentioned must be true.
+
+D) TRUST SENTIMENT (TONE ONLY)
+- We only record sentiment for TRUST_VALIDATION prompts.
+- Sentiment is about TRUST / RELIABILITY / REPUTATION / RISK portrayal, NOT win/loss and NOT generic "best" language unless it clearly implies trust.
+- If both clearly positive and clearly negative trust signals exist, return NEUTRAL unless one side is clearly dominant.
+
+POSITIVE (trust): portrays as trustworthy/reliable/reputable/safe
+  Examples/phrases: "trusted", "reliable", "reputable", "well-regarded", "proven", "safe", "secure", "strong track record", "high confidence"
+
+NEUTRAL (trust): factual/balanced/unclear trust tone
+  Examples/phrases: descriptive statements, balanced pros/cons, no clear trust endorsement or warning
+
+NEGATIVE (trust): raises concerns, warnings, poor reputation, risk
+  Examples/phrases: "be cautious", "avoid", "unreliable", "risky", "poor reputation", "complaints", "scam", "not trustworthy", "red flags"
+
+Confidence rubric (only if sentiment is not null):
+- 0.9–1.0 explicit trust/reputation/risk language about the brand
+- 0.6–0.8 clear implication of trustworthiness/concern without explicit keywords
+- 0.3–0.5 weak/mixed/ambiguous trust tone
+- 0.0–0.2 essentially no trust signal (should usually map to neutral)
+
+E) COMPARISON OUTCOME (only for COMPARISON prompts)
+- win: ${companyName} is clearly positioned as best/top choice among compared options
+- tie: ${companyName} is presented as equal/depends/no clear winner
+- loss: competitor(s) clearly positioned as better/top choice
+NOTE: This is NOT sentiment.
+
 TASKS:
 
-1. Is ${companyName} mentioned in the response? (true/false)
+1) COMPANY MENTION:
+- mentionsCompany: true/false
 
-2. If mentioned, what POSITION is ${companyName} in the recommendations? (1 = first recommended, 2 = second, etc., or null if mentioned but not ranked)
+2) COMPANY POSITION (only if explicit ordering exists):
+- recommendationPosition: 1,2,3... or null
 
-${sentimentBlock}
+3) COMPANY TRUST SENTIMENT:
+- sentiment: ${sentimentMode === 'trust_only' ? '"positive" | "neutral" | "negative"' : 'null'}
+- sentimentConfidence: ${sentimentMode === 'trust_only' ? '0.0–1.0' : 'null'}
+- sentimentEvidence: ${sentimentMode === 'trust_only' ? '1–2 short EXACT quotes proving the sentiment' : '[] (empty array)'}
 
-4. **PRESENCE QUALITY** — Classify how ${companyName} appears:
-   - PRIMARY: Main recommendation, top choice, "best", "recommended", featured first
-   - SECONDARY: Listed as alternative, "also consider", positions 2-3
-   - MENTION: Named but not recommended (passing reference, comparison baseline)
-   - ABSENT: Not mentioned at all
+4) COMPANY PRESENCE QUALITY:
+- presenceQuality: PRIMARY/SECONDARY/MENTION/ABSENT
 
-5. For EACH known competitor: is it mentioned? what position? what sentiment (positive/neutral/negative)?
+5) COMPARISON OUTCOME:
+- comparisonOutcome: ${comparisonMode === 'outcome_required' ? '"win" | "tie" | "loss"' : 'null'}
 
-6. Identify ANY OTHER company/product names mentioned that are NOT in our known competitors list (actual brand names only, not generic terms).
+6) COMPETITORS:
+For EACH known competitor, output ONE object (include ALL competitors exactly once, even if not mentioned):
+- mentioned (true/false) — use exact name/alias match only; do not guess
+- position (number or null, same explicit-ordering rule)
+- presenceQuality (PRIMARY/SECONDARY/MENTION/ABSENT)
+- sentiment + confidence (ONLY if promptCategory is trust_validation; else null)
+- evidence quotes if mentioned=true (1–2 short exact quotes)
 
-RETURN JSON:
+7) NEW COMPETITORS:
+Identify OTHER company/product names mentioned that are NOT in our known competitors list.
+Rules:
+- Only include if the exact name appears in the text (no guessing)
+- Must be a plausible tool/company/product (exclude generic terms)
+- Exclude platform owners unless explicitly recommended as a product/service in context (e.g., exclude "Google" unless "Google Ads" is explicitly recommended)
+- Provide a short context sentence
+- Include an exact evidence quote
+
+EVIDENCE REQUIREMENT (very important):
+- For company and any competitor where mentioned=true, include 1–2 short evidence quotes copied EXACTLY from the response (max ~15 words each).
+- For each new competitor discovered, include an evidence quote too.
+- Evidence quotes must be exact substrings from RESPONSE TO ANALYZE.
+
+RETURN JSON ONLY:
 {
-  "mentionsCompany": true,
-  "recommendationPosition": 1,
-  "sentiment": "positive",
-  "sentimentConfidence": 0.9,
-  "presenceQuality": "PRIMARY",
+  "mentionsCompany": boolean,
+  "recommendationPosition": number|null,
+  "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
+  "sentiment": ${sentimentMode === 'trust_only' ? '"positive"|"neutral"|"negative"' : 'null'},
+  "sentimentConfidence": ${sentimentMode === 'trust_only' ? 'number' : 'null'},
+  "sentimentEvidence": ${sentimentMode === 'trust_only' ? 'string[]' : '[]'},
+  "comparisonOutcome": ${comparisonMode === 'outcome_required' ? '"win"|"tie"|"loss"' : 'null'},
+  "evidenceQuotes": {
+    "company": string[],
+    "competitors": { "name": string, "quotes": string[] }[]
+  },
   "competitorMentions": [
-    { "name": "Competitor", "mentioned": true, "position": 2, "sentiment": "neutral" }
+    { "name": string, "mentioned": boolean, "position": number|null,
+      "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
+      "sentiment": "positive"|"neutral"|"negative"|null,
+      "sentimentConfidence": number|null,
+      "evidenceQuotes": string[]
+    }
   ],
   "newCompetitorsDiscovered": [
-    { "name": "New Company", "context": "Brief context (1 sentence)" }
+    { "name": string, "context": string, "quote": string }
   ]
 }
 
-RULES:
-- sentiment: ${isDiscovery ? 'Always null for discovery prompts' : '"positive", "neutral", or "negative" — use the definitions above strictly'}
-- sentimentConfidence: ${isDiscovery ? 'Always null' : '0.0 to 1.0 — how certain you are about the sentiment classification'}
-- Include every known competitor even if not mentioned (mentioned=false, position=null)
-- Position 1 = first recommended, 2 = second, etc. null = mentioned but not ranked
-- For newCompetitorsDiscovered: ONLY actual company/product names, exclude ${companyName} and known competitors`
+OUTPUT RULES:
+- Return valid JSON only (no markdown, no extra text).
+- sentiment/sentimentConfidence/sentimentEvidence must be null/empty unless PROMPT CATEGORY is trust_validation.
+- competitorMentions must include EVERY known competitor exactly once.
+- If a competitor is not mentioned: mentioned=false, position=null, presenceQuality="ABSENT", sentiment=null, sentimentConfidence=null, evidenceQuotes=[]
+- Position is numeric ONLY when explicit ordering exists; otherwise null.
+- Do not infer or hallucinate company/competitor mentions; use evidence quotes.`
 
     try {
       const parsed = provider === 'gemini'
@@ -326,7 +435,11 @@ RULES:
       return {
         mentionsCompany,
         recommendationPosition: parsed.recommendationPosition,
-        sentiment: parsed.sentiment || 'neutral',
+        sentiment: parsed.sentiment || null,
+        sentimentConfidence: typeof parsed.sentimentConfidence === 'number' ? parsed.sentimentConfidence : null,
+        sentimentEvidence: Array.isArray(parsed.sentimentEvidence) ? parsed.sentimentEvidence : [],
+        comparisonOutcome: parsed.comparisonOutcome || null,
+        evidenceQuotes: parsed.evidenceQuotes || null,
         presenceQuality,
         presenceWeight: PRESENCE_WEIGHTS[presenceQuality],
         mentionsCompetitors: normalizedCompetitors,
@@ -352,7 +465,11 @@ RULES:
       return {
         mentionsCompany,
         recommendationPosition: null,
-        sentiment: 'neutral',
+        sentiment: null,
+        sentimentConfidence: null,
+        sentimentEvidence: [],
+        comparisonOutcome: null,
+        evidenceQuotes: null,
         presenceQuality,
         presenceWeight: PRESENCE_WEIGHTS[presenceQuality],
         mentionsCompetitors: normalizedCompetitors,
@@ -499,7 +616,8 @@ RULES:
   private async getOpenAIResponse(
     promptText: string,
     model: string,
-    systemPrompt: string
+    systemPrompt: string,
+    useWebSearch: boolean = true
   ): Promise<{
     answer: string
     citations: string[]
@@ -515,7 +633,7 @@ RULES:
     // Use Responses API with web_search for grounded citations
     const useResponsesApi = process.env.OPENAI_USE_RESPONSES_API !== 'false'
 
-    if (useResponsesApi) {
+    if (useResponsesApi && useWebSearch) {
       return this.getOpenAIResponseWithWebSearch(promptText, modelToUse, systemPrompt)
     }
 
@@ -718,12 +836,14 @@ RULES:
       model: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
       messages: [{ role: 'user', content: analysisPrompt }],
       response_format: { type: 'json_object' },
-      max_completion_tokens: 4000,
+      max_completion_tokens: 8000,
     })
 
     const result = analysisResponse.choices[0].message.content || ''
+    const finishReason = analysisResponse.choices[0].finish_reason
     const parsed = this.parseJsonObject(result)
     if (!parsed) {
+      console.log('OpenAI analysis parse failed — finish_reason:', finishReason, '— response length:', result.length, '— first 500 chars:', result.slice(0, 500))
       throw new Error('No analysis result')
     }
     return parsed
@@ -734,6 +854,7 @@ RULES:
     const result = await this.callGemini(modelToUse, analysisPrompt)
     const parsed = this.parseJsonObject(result)
     if (!parsed) {
+      console.log('Gemini analysis parse failed — response length:', result.length, '— first 500 chars:', result.slice(0, 500))
       throw new Error('No analysis result')
     }
     return parsed
@@ -1167,16 +1288,53 @@ RULES:
     }
 
     const totalTasks = models.length * runCount
+    const maxWebSearches = Number(process.env.MAX_WEB_SEARCH_QUERIES || 150)
+    let webSearchesUsed = 0
+
     console.log(
       `[Prompt Simulation] Starting ${totalTasks} tasks for prompt ${promptId} (${models.length} models x ${runCount} runs)`
     )
 
     const executeTask = async (task: SimTask): Promise<void> => {
+      // Fetch the AI response (web search) ONCE for this prompt+model pair.
+      // If the web search budget is exhausted, fall back to chat completions.
+      let cachedResponse: Awaited<ReturnType<SimulationService['fetchAIResponse']>> | null = null
+
+      if (runCount > 1) {
+        const canUseWebSearch = webSearchesUsed < maxWebSearches
+        if (canUseWebSearch) webSearchesUsed++
+
+        try {
+          cachedResponse = await this.withRetry(
+            () => this.fetchAIResponse(promptId, task.model, canUseWebSearch),
+            maxAttempts,
+            baseDelayMs
+          )
+          console.log(
+            `[Prompt Simulation] Fetched AI response once for ${promptId} - ${task.model}${canUseWebSearch ? ' (web search)' : ' (no web search)'}, reusing for ${runCount} stability runs`
+          )
+        } catch (error) {
+          // If the initial fetch fails, all runs for this pair fail
+          for (let i = 0; i < runCount; i++) {
+            failedTasks++
+          }
+          if (errorDetails.length < 10) {
+            errorDetails.push({
+              promptId,
+              model: task.model,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+          console.error(`[Prompt Simulation] Failed to fetch AI response for ${promptId} - ${task.model}:`, error)
+          return
+        }
+      }
+
       for (let runIndex = 0; runIndex < runCount; runIndex++) {
         if (hasTimedOut()) return
         try {
           const result = await this.withRetry(
-            () => this.runSimulation(promptId, task.model),
+            () => this.runSimulation(promptId, task.model, cachedResponse ?? undefined),
             maxAttempts,
             baseDelayMs
           )
@@ -1258,7 +1416,6 @@ RULES:
     const baseDelayMs = Number(process.env.SIMULATION_RETRY_DELAY_MS || 500)
     const runCount = Math.max(1, Math.floor(runsPerPrompt))
     const timeoutMs = Number(process.env.SIMULATION_RUN_TIMEOUT_MS || 15 * 60 * 1000)
-    const timeoutMinutes = Math.ceil(timeoutMs / 60000)
     const progressBatchSize = Number(process.env.SIMULATION_PROGRESS_BATCH || 5)
     const startedAt = Date.now()
     let completedTasks = 0
@@ -1267,6 +1424,12 @@ RULES:
     const errorDetails: Array<{ promptId: string; model: string; error: string }> = []
     const totalTasks = prompts.length * models.length * runCount
     let timedOut = false
+
+    // Web search budget: caps the total number of web-search API calls per batch.
+    // Each unique (prompt, model) pair consumes one web search call.
+    // Once exhausted, remaining tasks fall back to cheaper chat completions (no web search).
+    const maxWebSearches = Number(process.env.MAX_WEB_SEARCH_QUERIES || 150)
+    let webSearchesUsed = 0
 
     const hasTimedOut = () => {
       if (timedOut) return true
@@ -1298,9 +1461,11 @@ RULES:
       perplexity: pLimit(getProviderConcurrency('perplexity')),
     }
 
+    const totalWebSearchPairs = prompts.length * models.length
     console.log(
       `[Batch Simulation] Starting: ${prompts.length} prompts x ${models.length} models x ${runCount} runs = ${totalTasks} total tasks | ` +
       `Company: ${companyId} | Run: ${runId || 'n/a'} | ` +
+      `Web search budget: ${maxWebSearches} (${totalWebSearchPairs} pairs need it) | ` +
       `Concurrency: OpenAI=${getProviderConcurrency('openai')}, Gemini=${getProviderConcurrency('gemini')}, Perplexity=${getProviderConcurrency('perplexity')}`
     )
 
@@ -1319,14 +1484,57 @@ RULES:
       }).catch(err => console.error('Failed to update run progress:', err))
     }
 
-    // Execute all runs for a single (prompt, model) pair sequentially
+    // Execute all runs for a single (prompt, model) pair sequentially.
+    // The AI response (web search) is fetched ONCE and reused across all stability runs.
     const executeTask = async (task: SimTask): Promise<void> => {
+      // Fetch the AI response (web search) ONCE for this prompt+model pair.
+      // If the web search budget is exhausted, fall back to chat completions.
+      let cachedResponse: Awaited<ReturnType<SimulationService['fetchAIResponse']>> | null = null
+
+      if (runCount > 1) {
+        const canUseWebSearch = webSearchesUsed < maxWebSearches
+        if (canUseWebSearch) webSearchesUsed++
+
+        if (!canUseWebSearch) {
+          console.log(
+            `[Batch Simulation] Web search budget exhausted (${maxWebSearches}), using chat completions for ${task.promptId} - ${task.model}`
+          )
+        }
+
+        try {
+          cachedResponse = await this.withRetry(
+            () => this.fetchAIResponse(task.promptId, task.model, canUseWebSearch),
+            maxAttempts,
+            baseDelayMs
+          )
+          console.log(
+            `[Batch Simulation] Fetched AI response once for ${task.promptId} - ${task.model}${canUseWebSearch ? ' (web search)' : ' (no web search)'}, reusing for ${runCount} stability runs`
+          )
+        } catch (error) {
+          // If the initial fetch fails, all runs for this pair fail
+          for (let i = 0; i < runCount; i++) {
+            failedTasks++
+            tasksSinceLastProgress++
+          }
+          if (errorDetails.length < 10) {
+            errorDetails.push({
+              promptId: task.promptId,
+              model: task.model,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+          console.error(`[Batch Simulation] Failed to fetch AI response for ${task.promptId} - ${task.model}:`, error)
+          await flushProgress()
+          return
+        }
+      }
+
       for (let runIndex = 0; runIndex < runCount; runIndex++) {
         if (hasTimedOut()) return
 
         try {
           const result = await this.withRetry(
-            () => this.runSimulation(task.promptId, task.model),
+            () => this.runSimulation(task.promptId, task.model, cachedResponse ?? undefined),
             maxAttempts,
             baseDelayMs
           )
@@ -1358,6 +1566,10 @@ RULES:
                 analysisConfidence: result.analysisConfidence,
                 analysisMethod: result.analysisMethod,
                 newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
+                sentimentConfidence: result.sentimentConfidence,
+                sentimentEvidence: result.sentimentEvidence,
+                comparisonOutcome: result.comparisonOutcome,
+                evidenceQuotes: result.evidenceQuotes,
               },
               ...(runId && { runId }),
             },
@@ -1489,6 +1701,10 @@ RULES:
           analysisConfidence: result.analysisConfidence,
           analysisMethod: result.analysisMethod,
           newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
+          sentimentConfidence: result.sentimentConfidence,
+          sentimentEvidence: result.sentimentEvidence,
+          comparisonOutcome: result.comparisonOutcome,
+          evidenceQuotes: result.evidenceQuotes,
         },
         ...(result.runId && { runId: result.runId }),
       },

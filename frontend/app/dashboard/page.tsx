@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -28,6 +28,7 @@ import {
   Trophy,
   Target,
   Eye,
+  Heart,
   X,
   Trash2,
   Rocket,
@@ -48,7 +49,6 @@ export default function DashboardPage() {
   const [companies, setCompanies] = useState<any[]>([])
   const [selectedCompany, setSelectedCompany] = useState<any>(null)
   const [sovMetrics, setSovMetrics] = useState<any>(null)
-  const [summaryData, setSummaryData] = useState<any>(null)
   const [recentSimulations, setRecentSimulations] = useState<any[]>([])
   const [runHistory, setRunHistory] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
@@ -96,12 +96,11 @@ export default function DashboardPage() {
     if (!selectedCompany) return
 
     try {
-      const [sovResponse, simsResponse, runsResponse, discoveredResponse, summaryResponse] = await Promise.all([
+      const [sovResponse, simsResponse, runsResponse, discoveredResponse] = await Promise.all([
         api.get(`/analytics/company/${selectedCompany.id}/sov`).catch(() => ({ data: null })),
         api.get(`/simulations/company/${selectedCompany.id}/latest`).catch(() => ({ data: { simulations: [] } })),
         api.get(`/simulations/company/${selectedCompany.id}/runs?limit=5`).catch(() => ({ data: { runs: [] } })),
         api.get(`/leaderboard/company/${selectedCompany.id}/discovered`).catch(() => ({ data: [] })),
-        api.get(`/analytics/company/${selectedCompany.id}/summary?days=30`).catch(() => ({ data: null })),
       ])
 
       const runningRun = runsResponse.data.runs?.find((r: any) => r.status === 'RUNNING')
@@ -117,7 +116,6 @@ export default function DashboardPage() {
       }
 
       setSovMetrics(sovResponse.data)
-      setSummaryData(summaryResponse.data)
 
       setRecentSimulations(simsResponse.data.simulations || [])
       setRunHistory(runsResponse.data.runs || [])
@@ -210,30 +208,9 @@ export default function DashboardPage() {
     }
   }
 
-  const avgPosition = useMemo(() => {
-    if (!sovMetrics || !sovMetrics.totalSimulations) return '—'
-    return (1 + Math.max(0, 100 - sovMetrics.firstPositionRate) / 40).toFixed(1)
-  }, [sovMetrics])
-
-  const sentimentSummary = useMemo(() => {
-    if (!summaryData) return null
-    const trust = summaryData.trustFraming || { positive: 0, neutral: 0, negative: 0 }
-    const comp = summaryData.comparisonOutcomes || { wins: 0, ties: 0, losses: 0 }
-    const positive = (trust.positive || 0) + (comp.wins || 0)
-    const neutral = (trust.neutral || 0) + (comp.ties || 0)
-    const negative = (trust.negative || 0) + (comp.losses || 0)
-    const total = positive + neutral + negative
-    if (total === 0) return { positive: 0, neutral: 0, negative: 0, total: 0 }
-    return {
-      positive,
-      neutral,
-      negative,
-      total,
-      positivePct: (positive / total) * 100,
-      neutralPct: (neutral / total) * 100,
-      negativePct: (negative / total) * 100,
-    }
-  }, [summaryData])
+  const avgPosition = sovMetrics?.averageRank != null
+    ? sovMetrics.averageRank.toFixed(1)
+    : '—'
 
   const getRunStatusConfig = (status?: string) => {
     switch (status) {
@@ -250,29 +227,50 @@ export default function DashboardPage() {
     }
   }
 
+  const trustSentiment = sovMetrics?.trustSentiment
   const metrics = [
     {
-      label: 'Discovery Share of Voice',
+      label: 'Share of Voice (AI)',
+      value: sovMetrics ? formatPercentage(sovMetrics.shareOfVoiceAI) : '0.0%',
+      description: 'Avg presence weight across discovery sims',
+      icon: Sparkles,
+      color: 'from-indigo-500 to-violet-400',
+      bg: 'bg-indigo-500/10',
+      text: 'text-indigo-600',
+    },
+    {
+      label: 'Visibility Rate',
       value: sovMetrics ? formatPercentage(sovMetrics.shareOfVoice) : '0.0%',
-      description: 'Discovery prompts only',
+      description: 'Mentioned in discovery prompts',
       icon: BarChart3,
       color: 'from-blue-500 to-cyan-400',
       bg: 'bg-blue-500/10',
       text: 'text-blue-600',
     },
     {
-      label: 'Discovery First Position Rate',
+      label: 'First Choice Rate',
       value: sovMetrics ? formatPercentage(sovMetrics.firstPositionRate) : '0.0%',
-      description: 'Discovery prompts only',
+      description: 'Ranked #1 in discovery prompts',
       icon: Trophy,
       color: 'from-purple-500 to-pink-500',
       bg: 'bg-purple-500/10',
       text: 'text-purple-600',
     },
     {
-      label: 'Avg. Position',
+      label: 'Trust Sentiment',
+      value: trustSentiment ? `${trustSentiment.score}%` : '0%',
+      description: trustSentiment && trustSentiment.total > 0
+        ? `${trustSentiment.positive} pos / ${trustSentiment.neutral} neu / ${trustSentiment.negative} neg`
+        : 'No trust data yet',
+      icon: Heart,
+      color: 'from-rose-500 to-pink-400',
+      bg: 'bg-rose-500/10',
+      text: 'text-rose-600',
+    },
+    {
+      label: 'Average Rank',
       value: avgPosition,
-      description: 'Derived from discovery wins',
+      description: 'Discovery prompts only',
       icon: Target,
       color: 'from-amber-500 to-orange-400',
       bg: 'bg-amber-500/10',
@@ -586,7 +584,7 @@ export default function DashboardPage() {
           )}
 
           {/* Performance Metrics Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {metrics.map((metric, index) => (
               <motion.div
                 key={index}
@@ -651,106 +649,6 @@ export default function DashboardPage() {
             ))}
           </div>
         </motion.div>
-
-        {/* Sentiment Analysis */}
-        {sentimentSummary && sentimentSummary.total > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.5 }}
-            className="mb-12"
-          >
-            <Card className="overflow-hidden">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
-                <div>
-                  <div className="flex items-center gap-3 mb-2">
-                    <div className="p-2 rounded-xl bg-gradient-to-br from-indigo-500/10 to-purple-500/10">
-                      <TrendingUp className="w-5 h-5 text-indigo-600" />
-                    </div>
-                    <h2 className="text-2xl font-bold text-slate-900">Sentiment Analysis</h2>
-                  </div>
-                  <p className="text-sm text-slate-500 font-medium">Comparison outcomes + trust framing</p>
-                </div>
-                <div className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 border border-slate-200">
-                  <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Signals</span>
-                  <span className="text-lg font-bold text-slate-900">{sentimentSummary.total}</span>
-                </div>
-              </div>
-
-              {/* Progress Bar */}
-              <div className="relative w-full h-4 rounded-full bg-slate-100 overflow-hidden mb-6 shadow-inner">
-                <motion.div
-                  initial={{ width: 0 }}
-                  animate={{ width: `${sentimentSummary.positivePct ?? 0}%` }}
-                  transition={{ delay: 0.6, duration: 0.8, ease: 'easeOut' }}
-                  className="absolute left-0 top-0 h-full bg-gradient-to-r from-emerald-400 to-emerald-500 shadow-lg shadow-emerald-500/30"
-                />
-                <motion.div
-                  initial={{ width: 0 }}
-                  animate={{ width: `${sentimentSummary.neutralPct ?? 0}%` }}
-                  transition={{ delay: 0.7, duration: 0.8, ease: 'easeOut' }}
-                  className="absolute top-0 h-full bg-gradient-to-r from-slate-300 to-slate-400"
-                  style={{ left: `${sentimentSummary.positivePct ?? 0}%` }}
-                />
-                <motion.div
-                  initial={{ width: 0 }}
-                  animate={{ width: `${sentimentSummary.negativePct ?? 0}%` }}
-                  transition={{ delay: 0.8, duration: 0.8, ease: 'easeOut' }}
-                  className="absolute top-0 h-full bg-gradient-to-r from-rose-400 to-rose-500 shadow-lg shadow-rose-500/30"
-                  style={{ left: `${(sentimentSummary.positivePct ?? 0) + (sentimentSummary.neutralPct ?? 0)}%` }}
-                />
-              </div>
-
-              {/* Sentiment Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <motion.div
-                  whileHover={{ scale: 1.02, y: -2 }}
-                  transition={{ type: 'spring', stiffness: 300 }}
-                  className="text-center p-6 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50/50 border-2 border-emerald-200/50 shadow-lg shadow-emerald-500/10 cursor-pointer group"
-                >
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-500 text-white mb-3 shadow-lg shadow-emerald-500/30 group-hover:shadow-xl group-hover:shadow-emerald-500/40 transition-shadow">
-                    <CheckCircle2 className="w-6 h-6" />
-                  </div>
-                  <p className="text-4xl font-black text-emerald-700 mb-1">
-                    {(sentimentSummary.positivePct ?? 0).toFixed(1)}%
-                  </p>
-                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-600">Positive</p>
-                  <p className="text-sm text-emerald-600/80 mt-2 font-medium">{sentimentSummary.positive} signals</p>
-                </motion.div>
-
-                <motion.div
-                  whileHover={{ scale: 1.02, y: -2 }}
-                  transition={{ type: 'spring', stiffness: 300 }}
-                  className="text-center p-6 rounded-2xl bg-gradient-to-br from-slate-50 to-slate-100/50 border-2 border-slate-200/50 shadow-lg cursor-pointer group"
-                >
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-gradient-to-br from-slate-400 to-slate-500 text-white mb-3 shadow-lg shadow-slate-500/20 group-hover:shadow-xl group-hover:shadow-slate-500/30 transition-shadow">
-                    <Activity className="w-6 h-6" />
-                  </div>
-                  <p className="text-4xl font-black text-slate-700 mb-1">
-                    {(sentimentSummary.neutralPct ?? 0).toFixed(1)}%
-                  </p>
-                  <p className="text-xs font-bold uppercase tracking-wider text-slate-600">Neutral</p>
-                  <p className="text-sm text-slate-500 mt-2 font-medium">{sentimentSummary.neutral} signals</p>
-                </motion.div>
-
-                <motion.div
-                  whileHover={{ scale: 1.02, y: -2 }}
-                  transition={{ type: 'spring', stiffness: 300 }}
-                  className="text-center p-6 rounded-2xl bg-gradient-to-br from-rose-50 to-red-50/50 border-2 border-rose-200/50 shadow-lg shadow-rose-500/10 cursor-pointer group"
-                >
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-gradient-to-br from-rose-400 to-rose-500 text-white mb-3 shadow-lg shadow-rose-500/30 group-hover:shadow-xl group-hover:shadow-rose-500/40 transition-shadow">
-                    <AlertCircle className="w-6 h-6" />
-                  </div>
-                  <p className="text-4xl font-black text-rose-700 mb-1">
-                    {(sentimentSummary.negativePct ?? 0).toFixed(1)}%
-                  </p>
-                  <p className="text-xs font-bold uppercase tracking-wider text-rose-600">Negative</p>
-                  <p className="text-sm text-rose-600/80 mt-2 font-medium">{sentimentSummary.negative} signals</p>
-                </motion.div>
-              </div>
-            </Card>
-          </motion.div>
-        )}
 
         {/* Two Column Layout */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">

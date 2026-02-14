@@ -1054,7 +1054,7 @@ export class CitationService {
       conditions.push(Prisma.sql`p."category" = ${category}`)
     }
     if (mediaType) {
-      conditions.push(Prisma.sql`cs."mediaType" = ${mediaType}`)
+      conditions.push(Prisma.sql`cs."mediaType" = ${mediaType}::"MediaType"`)
     }
 
     const whereClause = Prisma.join(conditions, ' AND ')
@@ -1063,14 +1063,14 @@ export class CitationService {
       SELECT
         COUNT(DISTINCT cs.id)::int as "totalSources",
         COUNT(c.id)::int as "totalCitations",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'EARNED')::int as "earnedCount",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'SOCIAL')::int as "socialCount",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'OWNED')::int as "ownedCount",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mentionStatus" = 'MENTIONED')::int as "mentionedCount",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mentionStatus" = 'UNDETECTED')::int as "undetectedCount",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_1')::int as "tier1Count",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_2')::int as "tier2Count",
-        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_3')::int as "tier3Count"
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'EARNED'::"MediaType")::int as "earnedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'SOCIAL'::"MediaType")::int as "socialCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mediaType" = 'OWNED'::"MediaType")::int as "ownedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mentionStatus" = 'MENTIONED'::"MentionStatus")::int as "mentionedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."mentionStatus" = 'UNDETECTED'::"MentionStatus")::int as "undetectedCount",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_1'::"TrustTier")::int as "tier1Count",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_2'::"TrustTier")::int as "tier2Count",
+        COUNT(DISTINCT cs.id) FILTER (WHERE cs."trustTier" = 'TIER_3'::"TrustTier")::int as "tier3Count"
       FROM "Citation" c
       JOIN "CitationSource" cs ON cs.id = c."citationSourceId"
       JOIN "Simulation" s ON s.id = c."simulationId"
@@ -1125,11 +1125,11 @@ export class CitationService {
       SELECT
         COUNT(*)::int as "totalSources",
         SUM("citationCount")::int as "totalCitations",
-        COUNT(*) FILTER (WHERE "mediaType" = 'EARNED')::int as "earnedCount",
-        COUNT(*) FILTER (WHERE "mediaType" = 'SOCIAL')::int as "socialCount",
-        COUNT(*) FILTER (WHERE "mediaType" = 'OWNED')::int as "ownedCount",
-        COUNT(*) FILTER (WHERE "mentionStatus" = 'MENTIONED')::int as "mentionedCount",
-        COUNT(*) FILTER (WHERE "mentionStatus" = 'UNDETECTED')::int as "undetectedCount"
+        COUNT(*) FILTER (WHERE "mediaType" = 'EARNED'::"MediaType")::int as "earnedCount",
+        COUNT(*) FILTER (WHERE "mediaType" = 'SOCIAL'::"MediaType")::int as "socialCount",
+        COUNT(*) FILTER (WHERE "mediaType" = 'OWNED'::"MediaType")::int as "ownedCount",
+        COUNT(*) FILTER (WHERE "mentionStatus" = 'MENTIONED'::"MentionStatus")::int as "mentionedCount",
+        COUNT(*) FILTER (WHERE "mentionStatus" = 'UNDETECTED'::"MentionStatus")::int as "undetectedCount"
       FROM "CitationSource"
       WHERE "companyId" = ${companyId}
     `

@@ -83,7 +83,7 @@ export function PlatformsTab({
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-3 text-xs">
-                      <SnapshotMetric label="SOV" value={`${snapshot.shareOfVoice.toFixed(1)}%`} delta={deltaShare} />
+                      <SnapshotMetric label="Vis Rate" value={`${snapshot.shareOfVoice.toFixed(1)}%`} delta={deltaShare} />
                       <SnapshotMetric label="Sentiment" value={`${snapshot.sentimentScore.toFixed(1)}%`} delta={deltaSentiment} />
                       <SnapshotMetric label="Citations" value={`${snapshot.citationShare.toFixed(1)}%`} delta={deltaCitation} />
                       <SnapshotMetric label="Avg pos" value={snapshot.avgPosition ?? '\u2014'} delta={deltaAvg} invertPositive />

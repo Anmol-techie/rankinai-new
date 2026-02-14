@@ -365,8 +365,8 @@ export default function CompetitorsPage() {
                     </div>
                     <p className="text-sm text-slate-500">
                       {highlights.closest && typeof sovMetrics?.shareOfVoice === 'number'
-                        ? `Within ${Math.abs((highlights.closest.shareOfVoice ?? 0) - sovMetrics.shareOfVoice).toFixed(1)}% discovery SOV`
-                        : 'Compare discovery share of voice to find your closest peer'}
+                        ? `Within ${Math.abs((highlights.closest.shareOfVoice ?? 0) - sovMetrics.shareOfVoice).toFixed(1)}% visibility rate`
+                        : 'Compare visibility rate to find your closest peer'}
                     </p>
                   </CardContent>
                 </Card>
@@ -399,7 +399,7 @@ export default function CompetitorsPage() {
                     </div>
                     <p className="text-sm text-slate-500">
                       {typeof highlights.emerging?.delta?.shareOfVoice === 'number'
-                        ? `+${highlights.emerging.delta.shareOfVoice.toFixed(1)}% discovery SOV vs last week`
+                        ? `+${highlights.emerging.delta.shareOfVoice.toFixed(1)}% visibility rate vs last week`
                         : 'No emerging competitor yet'}
                     </p>
                   </CardContent>
@@ -616,7 +616,7 @@ export default function CompetitorsPage() {
                       <div className="grid grid-cols-[0.6fr_1.6fr_1fr_1fr_1fr_1fr] text-xs uppercase tracking-wide text-slate-400 pb-2 border-b border-slate-200">
                         <span>Rank</span>
                         <span>Brand</span>
-                        <span>Discovery SOV</span>
+                        <span>Visibility Rate</span>
                         <span>Discovery mentions</span>
                         <span>First wins</span>
                         <span>Trend</span>
@@ -803,7 +803,7 @@ export default function CompetitorsPage() {
                 <>
                   <div className="grid grid-cols-2 gap-4">
                     <div className="rounded-lg border border-slate-200 p-3">
-                      <div className="text-xs text-slate-500">Discovery SOV</div>
+                      <div className="text-xs text-slate-500">Visibility Rate</div>
                       <div className="text-lg font-semibold text-slate-900">
                         {formatPercentage(selectedDetail.shareOfVoice ?? 0)}
                       </div>
@@ -1061,7 +1061,7 @@ function CompetitorCard({
 
           <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50/80 border border-slate-100">
             <div className="text-center">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Disc SOV</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Vis Rate</div>
               <div className="text-lg font-bold text-slate-900">{formatPercentage(metrics?.shareOfVoice ?? 0)}</div>
             </div>
             <div className="text-center border-l border-r border-slate-200/50">

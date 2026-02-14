@@ -358,7 +358,7 @@ router.get('/company/:companyId/sov', async (req: AuthRequest, res, next) => {
         createdAt: { gte: startDate },
       },
       include: {
-        prompt: { select: { category: true } },
+        prompt: { select: { id: true, category: true } },
       },
     })
 
@@ -375,6 +375,26 @@ router.get('/company/:companyId/sov', async (req: AuthRequest, res, next) => {
       ? (firstPositions / totalSimulations) * 100
       : 0
 
+    const mentionedWithPosition = discoverySimulations.filter(
+      s => s.mentionsCompany && s.recommendationPosition != null
+    )
+    const averageRank = mentionedWithPosition.length > 0
+      ? mentionedWithPosition.reduce((sum, s) => sum + s.recommendationPosition!, 0) / mentionedWithPosition.length
+      : null
+
+    // Share of Voice (AI): simple average of presenceWeight across discovery sims
+    const shareOfVoiceAI = discoverySimulations.length > 0
+      ? discoverySimulations.reduce((sum, s) => sum + ((s as any).presenceWeight ?? 0), 0) / discoverySimulations.length
+      : 0
+
+    // Trust Sentiment: positive% from trust_validation-only prompts
+    const trustSims = simulations.filter(s => isTrustCategory(s.prompt?.category))
+    const trustPositive = trustSims.filter(s => (s as any).sentiment === 'positive').length
+    const trustNeutral = trustSims.filter(s => (s as any).sentiment === 'neutral' || !(s as any).sentiment).length
+    const trustNegative = trustSims.filter(s => (s as any).sentiment === 'negative').length
+    const trustTotal = trustSims.length
+    const trustScore = trustTotal > 0 ? Number(((trustPositive / trustTotal) * 100).toFixed(1)) : 0
+
     res.json({
       shareOfVoice: Number(shareOfVoice.toFixed(1)),
       firstPositionRate: Number(firstPositionRate.toFixed(1)),
@@ -382,6 +402,15 @@ router.get('/company/:companyId/sov', async (req: AuthRequest, res, next) => {
       companyMentions,
       firstPositions,
       periodDays: Number(days),
+      averageRank: averageRank !== null ? Number(averageRank.toFixed(1)) : null,
+      shareOfVoiceAI: Number(shareOfVoiceAI.toFixed(1)),
+      trustSentiment: {
+        positive: trustPositive,
+        neutral: trustNeutral,
+        negative: trustNegative,
+        total: trustTotal,
+        score: trustScore,
+      },
     })
   } catch (error) {
     next(error)

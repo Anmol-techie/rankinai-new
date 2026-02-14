@@ -4,6 +4,7 @@ import { z } from 'zod'
 import prisma from '../lib/db'
 import { authenticate, AuthRequest } from '../middleware/auth.middleware'
 import promptService from '../services/prompt.service'
+import simulationService from '../services/simulation.service'
 
 const router = Router()
 router.use(authenticate)
@@ -98,6 +99,59 @@ router.put('/company/:companyId/selection', async (req: AuthRequest, res, next) 
     }
 
     await prisma.$transaction(operations)
+
+    // Auto-trigger first simulation run after prompt selection (non-blocking).
+    // This fires in the background so the user sees data on their dashboard
+    // immediately after onboarding instead of an empty state.
+    if (uniquePromptIds.length > 0) {
+      const companyId = req.params.companyId
+
+      // Build model list from configured API keys
+      const models: string[] = []
+      const openaiModel = process.env.OPENAI_MODEL || (process.env.OPENAI_API_KEY ? 'gpt-4.1-2025-04-14' : undefined)
+      if (openaiModel) models.push(openaiModel)
+      const geminiModel = process.env.GEMINI_MODEL || (process.env.GEMINI_API_KEY ? 'gemini-2.5-pro' : undefined)
+      if (geminiModel) models.push(geminiModel)
+      const perplexityModel = process.env.PERPLEXITY_MODEL || (process.env.PERPLEXITY_API_KEY ? 'sonar-pro' : undefined)
+      if (perplexityModel) models.push(perplexityModel)
+      const modelsToUse = [...new Set(models)].length > 0 ? [...new Set(models)] : ['gpt-4.1-2025-04-14']
+
+      const runCount = runsPerPrompt ?? 3
+
+      // Only trigger if no batch is already running for this company
+      const existingRun = await prisma.simulationRun.findFirst({
+        where: {
+          companyId,
+          status: 'RUNNING',
+          startedAt: { gte: new Date(Date.now() - 15 * 60 * 1000) },
+        },
+      })
+
+      if (!existingRun) {
+        const totalTasks = uniquePromptIds.length * modelsToUse.length * runCount
+
+        const run = await prisma.simulationRun.create({
+          data: {
+            companyId,
+            status: 'RUNNING',
+            models: modelsToUse,
+            totalPrompts: uniquePromptIds.length,
+            totalTasks,
+            startedAt: new Date(),
+          },
+        })
+
+        simulationService
+          .runBatchSimulation(companyId, modelsToUse, run.id, runCount)
+          .catch(err => console.error('[Auto Simulation] Failed after prompt selection:', err))
+
+        console.log(
+          `[Auto Simulation] Triggered for company ${companyId}: ${uniquePromptIds.length} prompts x ${modelsToUse.length} models x ${runCount} runs = ${totalTasks} tasks`
+        )
+
+        return res.json({ updated: uniquePromptIds.length, runsPerPrompt, simulationRunId: run.id })
+      }
+    }
 
     res.json({ updated: uniquePromptIds.length, runsPerPrompt })
   } catch (error) {

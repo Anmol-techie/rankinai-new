@@ -317,7 +317,7 @@ export default function LeaderboardPage() {
                   />
                   <StatCard
                     icon="📊"
-                    label="DISCOVERY SOV"
+                    label="VISIBILITY RATE"
                     value={formatPercentage(leaderboard.yourPosition.shareOfVoice)}
                     change={leaderboard.weeklyChange.sovChange}
                     gradient="from-blue-400 to-indigo-500"
@@ -523,7 +523,7 @@ export default function LeaderboardPage() {
                       <th className="px-6 py-4 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">Rank</th>
                       <th className="px-6 py-4 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">Competitor</th>
                       <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Score</th>
-                      <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Disc SOV</th>
+                      <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Vis Rate</th>
                       <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Disc mentions</th>
                       <th className="px-6 py-4 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">First Wins</th>
                       <th className="px-6 py-4 text-center text-xs font-semibold text-slate-400 uppercase tracking-wider">Trend</th>
@@ -652,7 +652,7 @@ export default function LeaderboardPage() {
             {/* Discovery SOV Chart */}
             {sovComparisonData.length > 1 && (
               <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-6">
-                <h3 className="text-lg font-bold text-slate-900 mb-6">Discovery SOV Battle</h3>
+                <h3 className="text-lg font-bold text-slate-900 mb-6">Visibility Rate Battle</h3>
                 <div className="h-80">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={sovComparisonData} layout="vertical">
@@ -660,7 +660,7 @@ export default function LeaderboardPage() {
                       <XAxis type="number" domain={[0, 'auto']} tickFormatter={(v) => `${v.toFixed(0)}%`} stroke="#94a3b8" />
                       <YAxis type="category" dataKey="name" width={100} stroke="#94a3b8" />
                       <Tooltip
-                        formatter={(value: number) => [`${value.toFixed(1)}%`, 'Disc SOV']}
+                        formatter={(value: number) => [`${value.toFixed(1)}%`, 'Vis Rate']}
                         contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px' }}
                         labelStyle={{ color: '#0f172a' }}
                       />

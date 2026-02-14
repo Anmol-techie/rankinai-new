@@ -340,9 +340,7 @@ export function exportVisibilityCSV(params: {
   topicRows: Array<{ topic: string; visibility: number; mentions: string; position: string | number; platforms: string[] }>
 }) {
   const { companyName, sovMetrics, competitorRows, marketPlatforms, marketCompanies, marketCellMap, platformTrends, topicRows } = params
-  const avgPosition = sovMetrics
-    ? (1 + Math.max(0, 100 - sovMetrics.firstPositionRate) / 40).toFixed(1)
-    : '1.3'
+  const avgPosition = sovMetrics?.averageRank?.toFixed(1) ?? '—'
   const totalQueries = sovMetrics?.totalSimulations ?? 0
 
   const marketRows: string[][] = []
@@ -376,9 +374,11 @@ export function exportVisibilityCSV(params: {
 
   const rows: string[][] = [
     ['Metric', 'Value'],
-    ['Share of voice', sovMetrics ? formatPercentage(sovMetrics.shareOfVoice) : '0%'],
-    ['First position rate', sovMetrics ? formatPercentage(sovMetrics.firstPositionRate) : '0%'],
-    ['Avg. position', avgPosition],
+    ['Share of Voice (AI)', sovMetrics ? formatPercentage(sovMetrics.shareOfVoiceAI) : '0%'],
+    ['Visibility Rate', sovMetrics ? formatPercentage(sovMetrics.shareOfVoice) : '0%'],
+    ['First Choice Rate', sovMetrics ? formatPercentage(sovMetrics.firstPositionRate) : '0%'],
+    ['Trust Sentiment', sovMetrics?.trustSentiment ? `${sovMetrics.trustSentiment.score}%` : '0%'],
+    ['Average Rank', avgPosition],
     ['Total simulations', totalQueries.toString()],
     [],
     ['Competitor', 'Share of voice', 'Mentions', 'Total simulations'],

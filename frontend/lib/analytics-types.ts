@@ -8,6 +8,14 @@ export interface Company {
   analysisStatus?: string
 }
 
+export interface TrustSentiment {
+  positive: number
+  neutral: number
+  negative: number
+  total: number
+  score: number
+}
+
 export interface SovMetrics {
   shareOfVoice: number
   firstPositionRate: number
@@ -15,6 +23,9 @@ export interface SovMetrics {
   companyMentions: number
   firstPositions: number
   periodDays: number
+  averageRank: number | null
+  shareOfVoiceAI: number
+  trustSentiment: TrustSentiment
 }
 
 export interface SovHistoryDay {
