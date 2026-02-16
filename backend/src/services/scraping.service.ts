@@ -18,18 +18,37 @@ export interface ScrapedContent {
   scrapedAt: Date
 }
 
+const REAL_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+const BLOCKED_INDICATORS = [
+  'access denied',
+  'just a moment',
+  'checking your browser',
+  'enable javascript',
+  'cf-browser-verification',
+  'attention required',
+  'blocked',
+  'captcha',
+  'ray id',
+]
+
 export class ScrapingService {
   /**
    * Scrape a website and extract detailed content
    */
   async scrapeWebsite(url: string): Promise<ScrapedContent> {
     try {
-      // Validate URL
       const validatedUrl = this.validateUrl(url)
 
       // Try simple scraping first
       try {
-        return await this.scrapeWithAxios(validatedUrl)
+        const result = await this.scrapeWithAxios(validatedUrl)
+        if (this.isBlockedPage(result)) {
+          console.log('Axios returned a blocked/captcha page, falling back to Playwright')
+          return await this.scrapeWithPlaywright(validatedUrl)
+        }
+        return result
       } catch (error) {
         console.log('Axios scraping failed, falling back to Playwright')
         return await this.scrapeWithPlaywright(validatedUrl)
@@ -40,14 +59,31 @@ export class ScrapingService {
   }
 
   /**
+   * Detect bot-blocked or captcha pages
+   */
+  private isBlockedPage(content: ScrapedContent): boolean {
+    const text = (content.title + ' ' + content.bodyText).toLowerCase()
+    if (content.bodyText.length < 500 && BLOCKED_INDICATORS.some(ind => text.includes(ind))) {
+      return true
+    }
+    return false
+  }
+
+  /**
    * Scrape using Axios + Cheerio (faster, for static content)
    */
   private async scrapeWithAxios(url: string): Promise<ScrapedContent> {
     const response = await axios.get(url, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; RankInAI/1.0; +https://rankinai.com/bot)',
+        'User-Agent': REAL_USER_AGENT,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
       },
-      timeout: 10000,
+      timeout: 15000,
+      maxRedirects: 5,
     })
 
     return this.parseHtml(url, response.data)
@@ -57,11 +93,18 @@ export class ScrapingService {
    * Scrape using Playwright (for dynamic content)
    */
   private async scrapeWithPlaywright(url: string): Promise<ScrapedContent> {
-    const browser = await chromium.launch()
-    const page = await browser.newPage()
+    const browser = await chromium.launch({ headless: true })
+    const context = await browser.newContext({
+      userAgent: REAL_USER_AGENT,
+      viewport: { width: 1920, height: 1080 },
+      locale: 'en-US',
+    })
+    const page = await context.newPage()
 
     try {
       await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 })
+      // Wait a bit for any JS-based content to render
+      await page.waitForTimeout(2000)
       const html = await page.content()
       await browser.close()
 

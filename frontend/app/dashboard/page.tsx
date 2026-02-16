@@ -10,7 +10,6 @@ import {
   Database,
   Search,
   FileText,
-  Layers,
   Users,
   BarChart3,
   Plus,
@@ -22,8 +21,6 @@ import {
   ArrowUpRight,
   ArrowRight,
   TrendingUp,
-  Shield,
-  BookOpen,
   Quote,
   Trophy,
   Target,
@@ -287,13 +284,6 @@ export default function DashboardPage() {
     },
   ]
 
-  const actions = [
-    { title: 'Brand hub', desc: 'Update profile, competitors, and topics.', icon: Shield, color: 'text-blue-500', bg: 'bg-blue-50', href: `/companies/${selectedCompany?.id}/brand-hub` },
-    { title: 'Visibility overview', desc: 'Track share of voice and topic visibility.', icon: BarChart3, color: 'text-purple-500', bg: 'bg-purple-50', href: `/companies/${selectedCompany?.id}/analytics` },
-    { title: 'Prompt library', desc: 'Refine prompt coverage and clusters.', icon: BookOpen, color: 'text-amber-500', bg: 'bg-amber-50', href: `/companies/${selectedCompany?.id}/prompts` },
-    { title: 'Platform coverage', desc: 'Compare performance across AI engines.', icon: Layers, color: 'text-emerald-500', bg: 'bg-emerald-50', href: `/companies/${selectedCompany?.id}/platforms` },
-    { title: 'Citation coverage', desc: 'Monitor sources cited in responses.', icon: Quote, color: 'text-pink-500', bg: 'bg-pink-50', href: `/companies/${selectedCompany?.id}/citations` },
-  ]
 
   if (loading) {
     return (
@@ -922,58 +912,6 @@ export default function DashboardPage() {
                   </div>
                 </Card>
               )}
-            </section>
-
-            {/* Quick Actions */}
-            <section>
-              <div className="flex items-center gap-2 mb-4">
-                <motion.div
-                  animate={{ scale: [1, 1.2, 1] }}
-                  transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-                  className="w-2 h-2 rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 shadow-lg shadow-blue-500/50"
-                />
-                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                  Quick Actions
-                </h2>
-              </div>
-              <div className="space-y-2.5">
-                {actions.map((action, i) => (
-                  <motion.div
-                    key={i}
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: 0.1 * i }}
-                  >
-                    <Link href={action.href}>
-                      <Card noPadding hover className="cursor-pointer group relative overflow-hidden">
-                        {/* Hover Background Effect */}
-                        <div className={`absolute inset-0 ${action.bg} opacity-0 group-hover:opacity-100 transition-opacity duration-300`} />
-
-                        <div className="relative p-4 flex items-center justify-between">
-                          <div className="flex gap-3 items-center">
-                            <motion.div
-                              whileHover={{ rotate: 5, scale: 1.1 }}
-                              transition={{ type: 'spring', stiffness: 400 }}
-                              className={`p-2.5 rounded-xl ${action.bg} ${action.color} shadow-sm group-hover:shadow-md transition-shadow`}
-                            >
-                              <action.icon className="w-4 h-4" />
-                            </motion.div>
-                            <div>
-                              <div className="text-sm font-bold text-slate-900 mb-0.5 group-hover:text-blue-600 transition-colors">
-                                {action.title}
-                              </div>
-                              <div className="text-xs text-slate-500 font-medium leading-snug">
-                                {action.desc}
-                              </div>
-                            </div>
-                          </div>
-                          <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-blue-500 transition-all opacity-0 group-hover:opacity-100 transform -translate-x-2 group-hover:translate-x-0 duration-300" />
-                        </div>
-                      </Card>
-                    </Link>
-                  </motion.div>
-                ))}
-              </div>
             </section>
 
             {/* Recent Simulation Runs */}

@@ -7,10 +7,11 @@ interface CompetitorRanking {
   competitorName: string
   logoUrl: string | null
   rank: number
-  shareOfVoice: number
-  mentions: number
-  firstPositions: number
-  score: number
+  visibilityRate: number        // mentions / totalDiscoverySims * 100
+  firstChoiceRate: number       // firstPositions / totalDiscoverySims * 100
+  avgPosition: number | null    // avg recommendationPosition when mentioned
+  mentions: number              // raw count
+  firstPositions: number        // raw count
   trend: 'up' | 'down' | 'stable'
   rankChange: number
   isYou: boolean
@@ -21,9 +22,8 @@ interface LeaderboardData {
   yourPosition: CompetitorRanking | null
   weeklyChange: {
     rankChange: number
-    sovChange: number
-    mentionsChange: number
-    firstPositionsChange: number
+    visibilityRateChange: number
+    firstChoiceRateChange: number
   }
   topMover: { name: string; rankChange: number; direction: 'up' | 'down' } | null
   biggestThreat: { name: string; reason: string } | null
@@ -153,21 +153,27 @@ export class LeaderboardService {
   }
 
   /**
-   * Calculate rankings from simulation data
+   * Calculate rankings from simulation data.
+   * Uses same formulae as /analytics/company/:id/sov (dashboard):
+   *   visibilityRate  = mentions / totalDiscoverySims * 100
+   *   firstChoiceRate = firstPositions / totalDiscoverySims * 100
+   *   avgPosition     = avg(recommendationPosition) where mentioned
    */
   private calculateRankings(
     simulations: any[],
     competitors: any[],
     companyName: string
   ): CompetitorRanking[] {
-    const stats: Map<string, { mentions: number; firstPositions: number; totalSims: number }> = new Map()
+    const totalSims = simulations.length
+
+    const stats: Map<string, { mentions: number; firstPositions: number; positions: number[] }> = new Map()
 
     // Initialize with company
-    stats.set(companyName.toLowerCase(), { mentions: 0, firstPositions: 0, totalSims: simulations.length })
+    stats.set(companyName.toLowerCase(), { mentions: 0, firstPositions: 0, positions: [] })
 
     // Initialize competitors
     competitors.forEach(c => {
-      stats.set(c.name.toLowerCase(), { mentions: 0, firstPositions: 0, totalSims: simulations.length })
+      stats.set(c.name.toLowerCase(), { mentions: 0, firstPositions: 0, positions: [] })
     })
 
     // Process simulations
@@ -179,85 +185,93 @@ export class LeaderboardService {
         if (sim.recommendationPosition === 1) {
           s.firstPositions++
         }
+        if (sim.recommendationPosition != null) {
+          s.positions.push(sim.recommendationPosition)
+        }
       }
 
-      // Count competitor mentions
+      // Count competitor mentions from JSON
       const mentionsCompetitors = sim.mentionsCompetitors as any[] || []
+      const foundInJson = new Set<string>()
       mentionsCompetitors.forEach((mention: any) => {
-        if (mention?.name && mention?.mentioned) {
+        if (mention?.name) {
           const key = mention.name.toLowerCase()
-          if (stats.has(key)) {
+          foundInJson.add(key)
+          if (mention.mentioned && stats.has(key)) {
             const s = stats.get(key)!
             s.mentions++
             if (mention.position === 1) {
               s.firstPositions++
             }
+            if (mention.position != null) {
+              s.positions.push(mention.position)
+            }
           }
         }
       })
+
+      // For competitors not in the JSON (added after simulation ran),
+      // fall back to text search in the raw AI response
+      const responseLower = (sim.responseText as string || '').toLowerCase()
+      if (responseLower) {
+        competitors.forEach(c => {
+          if (!c.name || foundInJson.has(c.name.toLowerCase())) return
+          if (responseLower.includes(c.name.toLowerCase())) {
+            const s = stats.get(c.name.toLowerCase())
+            if (s) {
+              s.mentions++
+            }
+          }
+        })
+      }
     })
 
-    // Calculate scores and SOV
-    const totalMentions = Array.from(stats.values()).reduce((sum, s) => sum + s.mentions, 0)
     const rankings: CompetitorRanking[] = []
 
+    // Helper to build a ranking entry
+    const buildEntry = (
+      name: string,
+      id: string | null,
+      logoUrl: string | null,
+      isYou: boolean
+    ): CompetitorRanking => {
+      const s = stats.get(name.toLowerCase()) || { mentions: 0, firstPositions: 0, positions: [] }
+      const visibilityRate = totalSims > 0 ? (s.mentions / totalSims) * 100 : 0
+      const firstChoiceRate = totalSims > 0 ? (s.firstPositions / totalSims) * 100 : 0
+      const avgPosition = s.positions.length > 0
+        ? s.positions.reduce((sum, p) => sum + p, 0) / s.positions.length
+        : null
+      return {
+        competitorId: id,
+        competitorName: name,
+        logoUrl,
+        rank: 0,
+        visibilityRate: Number(visibilityRate.toFixed(1)),
+        firstChoiceRate: Number(firstChoiceRate.toFixed(1)),
+        avgPosition: avgPosition !== null ? Number(avgPosition.toFixed(1)) : null,
+        mentions: s.mentions,
+        firstPositions: s.firstPositions,
+        trend: 'stable',
+        rankChange: 0,
+        isYou,
+      }
+    }
+
     // Add company
-    const companyStats = stats.get(companyName.toLowerCase())!
-    const companySov = totalMentions > 0 ? (companyStats.mentions / totalMentions) * 100 : 0
-    const companyScore = this.calculateScore(companyStats.mentions, companyStats.firstPositions, companySov)
-    rankings.push({
-      competitorId: null,
-      competitorName: companyName,
-      logoUrl: null,
-      rank: 0,
-      shareOfVoice: companySov,
-      mentions: companyStats.mentions,
-      firstPositions: companyStats.firstPositions,
-      score: companyScore,
-      trend: 'stable',
-      rankChange: 0,
-      isYou: true,
-    })
+    rankings.push(buildEntry(companyName, null, null, true))
 
     // Add competitors
     competitors.forEach(c => {
-      const s = stats.get(c.name.toLowerCase()) || { mentions: 0, firstPositions: 0, totalSims: simulations.length }
-      const sov = totalMentions > 0 ? (s.mentions / totalMentions) * 100 : 0
-      const score = this.calculateScore(s.mentions, s.firstPositions, sov)
-      rankings.push({
-        competitorId: c.id,
-        competitorName: c.name,
-        logoUrl: c.logoUrl || null,
-        rank: 0,
-        shareOfVoice: sov,
-        mentions: s.mentions,
-        firstPositions: s.firstPositions,
-        score,
-        trend: 'stable',
-        rankChange: 0,
-        isYou: false,
-      })
+      rankings.push(buildEntry(c.name, c.id, c.logoUrl || null, false))
     })
 
-    // Sort by score and assign ranks
-    rankings.sort((a, b) => b.score - a.score)
+    // Sort by visibilityRate descending (same metric as dashboard)
+    rankings.sort((a, b) => b.visibilityRate - a.visibilityRate)
     rankings.forEach((r, i) => {
       r.rank = i + 1
     })
 
     return rankings
-  }
-
-  /**
-   * Calculate gamification score
-   */
-  private calculateScore(mentions: number, firstPositions: number, sov: number): number {
-    // Weighted score: 40% SOV, 30% mentions, 30% first positions (bonus)
-    const sovScore = sov * 0.4
-    const mentionsScore = Math.min(mentions * 2, 30) // Cap at 30
-    const firstPosScore = firstPositions * 3 // Bonus for winning
-
-    return Math.round(sovScore + mentionsScore + firstPosScore)
   }
 
   /**
@@ -292,14 +306,13 @@ export class LeaderboardService {
     previousSnapshot: any
   ): LeaderboardData['weeklyChange'] {
     if (!yourPosition || !previousSnapshot) {
-      return { rankChange: 0, sovChange: 0, mentionsChange: 0, firstPositionsChange: 0 }
+      return { rankChange: 0, visibilityRateChange: 0, firstChoiceRateChange: 0 }
     }
 
     return {
       rankChange: previousSnapshot.yourRank - yourPosition.rank, // Positive = improved
-      sovChange: yourPosition.shareOfVoice - previousSnapshot.yourShareOfVoice,
-      mentionsChange: yourPosition.mentions - previousSnapshot.yourMentions,
-      firstPositionsChange: yourPosition.firstPositions - previousSnapshot.yourFirstPositions,
+      visibilityRateChange: Number((yourPosition.visibilityRate - (previousSnapshot.yourShareOfVoice || 0)).toFixed(1)),
+      firstChoiceRateChange: Number((yourPosition.firstChoiceRate - (previousSnapshot.yourFirstChoiceRate || 0)).toFixed(1)),
     }
   }
 
@@ -346,23 +359,23 @@ export class LeaderboardService {
     const competitors = rankings.filter(r => !r.isYou)
     if (competitors.length === 0) return null
 
-    // Threat is the competitor closest above you or with highest SOV growth potential
+    // Threat is the competitor closest above you or with highest visibility below
     const aboveYou = competitors.filter(c => c.rank < yourPosition.rank)
-    const belowYou = competitors.filter(c => c.rank > yourPosition.rank && c.score > yourPosition.score * 0.8)
+    const belowYou = competitors.filter(c => c.rank > yourPosition.rank && c.visibilityRate > yourPosition.visibilityRate * 0.8)
 
     if (aboveYou.length > 0) {
       const closest = aboveYou.reduce((a, b) => a.rank > b.rank ? a : b)
       return {
         name: closest.competitorName,
-        reason: `Ranked #${closest.rank} with ${closest.shareOfVoice.toFixed(1)}% SOV`,
+        reason: `Ranked #${closest.rank} with ${closest.visibilityRate.toFixed(1)}% visibility`,
       }
     }
 
     if (belowYou.length > 0) {
-      const rising = belowYou.reduce((a, b) => a.score > b.score ? a : b)
+      const rising = belowYou.reduce((a, b) => a.visibilityRate > b.visibilityRate ? a : b)
       return {
         name: rising.competitorName,
-        reason: `Rising fast with score ${rising.score}`,
+        reason: `Rising fast with ${rising.visibilityRate.toFixed(1)}% visibility`,
       }
     }
 
@@ -424,10 +437,10 @@ export class LeaderboardService {
       update: {
         rankings: leaderboard.rankings as any,
         yourRank: leaderboard.yourPosition?.rank || 0,
-        yourShareOfVoice: leaderboard.yourPosition?.shareOfVoice || 0,
+        yourShareOfVoice: leaderboard.yourPosition?.visibilityRate || 0,
         yourMentions: leaderboard.yourPosition?.mentions || 0,
         yourFirstPositions: leaderboard.yourPosition?.firstPositions || 0,
-        yourScore: leaderboard.yourPosition?.score || 0,
+        yourScore: Math.round(leaderboard.yourPosition?.visibilityRate || 0),
         totalCompetitors: leaderboard.rankings.length - 1,
         topMover: leaderboard.topMover as any,
         biggestThreat: leaderboard.biggestThreat as any,
@@ -440,10 +453,10 @@ export class LeaderboardService {
         snapshotDate: now,
         rankings: leaderboard.rankings as any,
         yourRank: leaderboard.yourPosition?.rank || 0,
-        yourShareOfVoice: leaderboard.yourPosition?.shareOfVoice || 0,
+        yourShareOfVoice: leaderboard.yourPosition?.visibilityRate || 0,
         yourMentions: leaderboard.yourPosition?.mentions || 0,
         yourFirstPositions: leaderboard.yourPosition?.firstPositions || 0,
-        yourScore: leaderboard.yourPosition?.score || 0,
+        yourScore: Math.round(leaderboard.yourPosition?.visibilityRate || 0),
         totalCompetitors: leaderboard.rankings.length - 1,
         topMover: leaderboard.topMover as any,
         biggestThreat: leaderboard.biggestThreat as any,
@@ -489,22 +502,22 @@ export class LeaderboardService {
       })
     }
 
-    // SOV milestone achievements
-    if (leaderboard.yourPosition && leaderboard.yourPosition.shareOfVoice >= 25) {
+    // Visibility milestone achievements
+    if (leaderboard.yourPosition && leaderboard.yourPosition.visibilityRate >= 25) {
       achievements.push({
-        type: 'SOV_25',
+        type: 'VIS_25',
         title: 'Quarter Master',
         icon: '📊',
-        description: 'Achieved 25% Share of Voice!',
+        description: 'Achieved 25% Visibility Rate!',
       })
     }
 
-    if (leaderboard.yourPosition && leaderboard.yourPosition.shareOfVoice >= 50) {
+    if (leaderboard.yourPosition && leaderboard.yourPosition.visibilityRate >= 50) {
       achievements.push({
-        type: 'SOV_50',
+        type: 'VIS_50',
         title: 'Market Leader',
         icon: '🌟',
-        description: 'Achieved 50% Share of Voice!',
+        description: 'Achieved 50% Visibility Rate!',
       })
     }
 
@@ -745,7 +758,7 @@ export class LeaderboardService {
       rankings: (s.rankings as any[]).map(r => ({
         name: r.competitorName,
         rank: r.rank,
-        sov: r.shareOfVoice,
+        sov: r.visibilityRate,
         isYou: r.isYou,
       })),
     })).reverse()

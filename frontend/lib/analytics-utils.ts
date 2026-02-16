@@ -317,12 +317,12 @@ export function computeGeoPreview(geoSummary: any) {
 
 // ── Sentiment computations ──
 
-export function computeSentimentTotals(trustFraming: TrustFraming | undefined, comparisonOutcomes: ComparisonOutcomes | undefined) {
+export function computeSentimentTotals(trustFraming: TrustFraming | undefined, _comparisonOutcomes: ComparisonOutcomes | undefined) {
+  // Sentiment comes from trust_validation prompts only — not comparison
   const trust = trustFraming || { positive: 0, neutral: 0, negative: 0 }
-  const comp = comparisonOutcomes || { wins: 0, ties: 0, losses: 0 }
-  const positive = (trust.positive || 0) + (comp.wins || 0)
-  const neutral = (trust.neutral || 0) + (comp.ties || 0)
-  const negative = (trust.negative || 0) + (comp.losses || 0)
+  const positive = trust.positive || 0
+  const neutral = trust.neutral || 0
+  const negative = trust.negative || 0
   const total = positive + neutral + negative || 1
   return { positive, neutral, negative, total }
 }

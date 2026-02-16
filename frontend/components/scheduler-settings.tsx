@@ -17,7 +17,6 @@ interface ScheduleSettings {
   scheduleNextRunAt: string | null
   scheduleLastRunAt: string | null
   scheduleModels: string[]
-  scheduleRunsPerPrompt: number
 }
 
 interface ScheduleLog {
@@ -58,7 +57,6 @@ export function SchedulerSettings({ companyId }: { companyId: string }) {
   const [enabled, setEnabled] = useState(false)
   const [frequency, setFrequency] = useState<string>('WEEKLY')
   const [models, setModels] = useState<string[]>(['gpt-4.1-2025-04-14'])
-  const [runsPerPrompt, setRunsPerPrompt] = useState(3)
 
   useEffect(() => {
     loadSettings()
@@ -73,7 +71,6 @@ export function SchedulerSettings({ companyId }: { companyId: string }) {
       setEnabled(data.scheduleEnabled)
       setFrequency(data.scheduleFrequency)
       setModels(data.scheduleModels || ['gpt-4.1-2025-04-14'])
-      setRunsPerPrompt(data.scheduleRunsPerPrompt || 3)
     } catch (error) {
       console.error('Failed to load schedule settings:', error)
     } finally {
@@ -97,7 +94,6 @@ export function SchedulerSettings({ companyId }: { companyId: string }) {
         enabled,
         frequency,
         models,
-        runsPerPrompt,
       })
       setSettings(response.data)
     } catch (error) {
@@ -254,25 +250,6 @@ export function SchedulerSettings({ companyId }: { companyId: string }) {
                         </div>
                       </motion.button>
                     ))}
-                  </div>
-                </div>
-
-                {/* Runs per Prompt */}
-                <div>
-                  <Label className="text-sm font-medium text-slate-700 mb-3 block">
-                    Runs per Prompt: {runsPerPrompt}
-                  </Label>
-                  <input
-                    type="range"
-                    min="1"
-                    max="5"
-                    value={runsPerPrompt}
-                    onChange={(e) => setRunsPerPrompt(parseInt(e.target.value))}
-                    className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer"
-                  />
-                  <div className="flex justify-between text-xs text-slate-400 mt-1">
-                    <span>1 run</span>
-                    <span>5 runs</span>
                   </div>
                 </div>
 

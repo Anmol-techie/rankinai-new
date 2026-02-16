@@ -134,22 +134,6 @@ const buildDiscoverySummary = (simulations: any[]) => {
 
   const discoveryRate = totalRuns > 0 ? Math.min(1, competitorCounts.size / totalRuns) : 0
   const visibilityScore = Math.round((mentionRate * 0.7 + (1 - discoveryRate) * 0.3) * 100)
-  const stabilityScore = totalRuns > 0 ? mentionRate * (1 - discoveryRate) : 0
-
-  let stabilityLabel = 'Not enough data'
-  let stabilityTone = 'bg-slate-100 text-slate-600'
-  if (totalRuns >= 3) {
-    if (stabilityScore >= 0.7) {
-      stabilityLabel = 'Stable'
-      stabilityTone = 'bg-emerald-100 text-emerald-700'
-    } else if (stabilityScore >= 0.4) {
-      stabilityLabel = 'Mixed'
-      stabilityTone = 'bg-amber-100 text-amber-700'
-    } else {
-      stabilityLabel = 'Volatile'
-      stabilityTone = 'bg-rose-100 text-rose-700'
-    }
-  }
 
   const topCompetitors = Array.from(competitorCounts.entries())
     .sort((a, b) => b[1] - a[1])
@@ -163,9 +147,6 @@ const buildDiscoverySummary = (simulations: any[]) => {
   return {
     totalRuns,
     visibilityScore,
-    stabilityScore,
-    stabilityLabel,
-    stabilityTone,
     topCompetitors,
   }
 }
@@ -227,15 +208,8 @@ export default function PromptsPage() {
   const [promptSimulations, setPromptSimulations] = useState<Record<string, any[]>>({})
   const [loadingSimulations, setLoadingSimulations] = useState<string | null>(null)
   const [citationsOnly, setCitationsOnly] = useState(false)
-  const [coverageMatrix, setCoverageMatrix] = useState<any>({ platforms: [], prompts: [] })
-  const [coverageMetric, setCoverageMetric] = useState('visibility')
   const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({})
 
-  const defaultRunsPerPrompt = useMemo(() => {
-    const value = Number(company?.analyzedData?.brandHub?.promptSettings?.runsPerPrompt)
-    if (!Number.isFinite(value) || value < 1) return 3
-    return Math.min(10, Math.floor(value))
-  }, [company])
 
   useEffect(() => {
     loadData()
@@ -243,11 +217,10 @@ export default function PromptsPage() {
 
   const loadData = async () => {
     try {
-      const [companyRes, promptsRes, metricsRes, coverageRes] = await Promise.all([
+      const [companyRes, promptsRes, metricsRes] = await Promise.all([
         api.get(`/companies/${companyId}`),
         api.get(`/prompts/company/${companyId}`),
         api.get(`/analytics/company/${companyId}/prompts?days=30`).catch(() => ({ data: { metrics: [] } })),
-        api.get(`/analytics/company/${companyId}/coverage-matrix?days=30`).catch(() => ({ data: { platforms: [], prompts: [] } })),
       ])
 
       setCompany(companyRes.data.company)
@@ -258,7 +231,6 @@ export default function PromptsPage() {
         return acc
       }, {})
       setPromptMetrics(metricsMap)
-      setCoverageMatrix(coverageRes.data || { platforms: [], prompts: [] })
     } catch (err) {
       console.error('Failed to load data:', err)
     } finally {
@@ -310,10 +282,8 @@ export default function PromptsPage() {
   const runPromptSimulation = async (promptId: string) => {
     try {
       setRunningPromptId(promptId)
-      const runCount = Math.max(1, defaultRunsPerPrompt)
       await api.post('/simulations/run-defaults', {
         promptId,
-        runsPerPrompt: runCount,
       })
       alert('Simulations started for this prompt.')
     } catch (err: any) {
@@ -412,68 +382,6 @@ export default function PromptsPage() {
       }
     })
   }, [filteredPrompts, promptMetrics])
-
-  const coveragePlatforms = useMemo(() => {
-    return Array.isArray(coverageMatrix?.platforms) ? coverageMatrix.platforms : []
-  }, [coverageMatrix])
-
-  const coverageRows = useMemo(() => {
-    const rows = Array.isArray(coverageMatrix?.prompts) ? coverageMatrix.prompts : []
-    if (rows.length === 0) return []
-    const promptIds = new Set(filteredPrompts.map(prompt => prompt.id))
-    return rows.filter((row: any) => promptIds.has(row.promptId))
-  }, [coverageMatrix, filteredPrompts])
-
-  const coverageScale = useMemo(() => {
-    const rows = Array.isArray(coverageMatrix?.prompts) ? coverageMatrix.prompts : []
-    const values: number[] = []
-    const positions: number[] = []
-
-    rows.forEach((row: any) => {
-      Object.values(row.values || {}).forEach((cell: any) => {
-        if (typeof cell?.visibility === 'number') {
-          values.push(cell.visibility)
-        }
-        if (typeof cell?.avgPosition === 'number') {
-          positions.push(cell.avgPosition)
-        }
-      })
-    })
-
-    const maxVisibility = values.length > 0 ? Math.max(...values) : 0
-    const maxPosition = positions.length > 0 ? Math.max(...positions) : 0
-    const minPosition = positions.length > 0 ? Math.min(...positions) : 0
-    return { maxVisibility, maxPosition, minPosition }
-  }, [coverageMatrix])
-
-  const getCoverageValue = (cell: any) => {
-    if (!cell) return null
-    if (coverageMetric === 'avgPosition') {
-      return typeof cell.avgPosition === 'number' ? cell.avgPosition : null
-    }
-    return typeof cell.visibility === 'number' ? cell.visibility : null
-  }
-
-  const formatCoverageValue = (cell: any) => {
-    const value = getCoverageValue(cell)
-    if (value === null) return '—'
-    if (coverageMetric === 'avgPosition') {
-      return value.toFixed(1)
-    }
-    return `${value.toFixed(1)}%`
-  }
-
-  const getCoverageIntensity = (cell: any) => {
-    const value = getCoverageValue(cell)
-    if (value === null) return 0
-    if (coverageMetric === 'avgPosition') {
-      const range = coverageScale.maxPosition - coverageScale.minPosition
-      if (range <= 0) return 1
-      return (coverageScale.maxPosition - value) / range
-    }
-    if (coverageScale.maxVisibility <= 0) return 0
-    return value / coverageScale.maxVisibility
-  }
 
   const exportPromptsCSV = () => {
     const rows: string[][] = [
@@ -586,7 +494,9 @@ export default function PromptsPage() {
 
   const tableGridCols = bucketFilter === 'discovery'
     ? 'grid-cols-[2.5fr_1fr_1fr_1fr_1fr_0.6fr]'
-    : 'grid-cols-[2.5fr_0.8fr_1.2fr_1fr_0.6fr]'
+    : bucketFilter === 'comparison'
+      ? 'grid-cols-[2.5fr_0.8fr_1fr_1.2fr_1fr_0.6fr]'
+      : 'grid-cols-[2.5fr_0.8fr_1.2fr_1fr_0.6fr]'
 
   if (loading) {
     return (
@@ -923,6 +833,9 @@ export default function PromptsPage() {
                             <Tooltip content="Percentage of simulations where your brand was recommended first in a head-to-head comparison.">
                               <span className="flex items-center gap-1.5 cursor-help"><TrendingUp className="w-3.5 h-3.5" /> Win rate</span>
                             </Tooltip>
+                            <Tooltip content="Percentage of AI responses that mention your brand for this prompt.">
+                              <span className="flex items-center gap-1.5 cursor-help"><Target className="w-3.5 h-3.5" /> Visibility</span>
+                            </Tooltip>
                             <Tooltip content="Win/Tie/Loss breakdown. Win = recommended first, Tie = mentioned but not first, Loss = not mentioned.">
                               <span className="cursor-help">Outcomes</span>
                             </Tooltip>
@@ -962,8 +875,6 @@ export default function PromptsPage() {
                           ).sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
                           const tagValue = tagDrafts[prompt.id] ?? (Array.isArray(prompt.tags) ? prompt.tags.join(', ') : '')
                           const discoverySummary = buildDiscoverySummary(simulations)
-                          const stabilityPercent = Math.round(discoverySummary.stabilityScore * 100)
-                          const stabilityDisplay = discoverySummary.totalRuns >= 3 ? `${stabilityPercent}%` : 'N/A'
                           const isDiscoveryPrompt = prompt.category === 'discovery'
 
                           return (
@@ -1016,23 +927,6 @@ export default function PromptsPage() {
                                               : 'bg-slate-100 text-slate-500'
                                           }`}>
                                             {isBrandAware ? 'brand-aware' : 'brand-agnostic'}
-                                          </span>
-                                        )
-                                      })()}
-                                      {/* Stability from backend metrics */}
-                                      {(() => {
-                                        const m = promptMetrics[prompt.id]
-                                        if (prompt.category !== 'discovery') return null
-                                        if (!m?.stabilityLabel) return null
-                                        return (
-                                          <span className={`px-2 py-0.5 text-[11px] font-medium rounded-full ${
-                                            m.stabilityLabel === 'High'
-                                              ? 'bg-emerald-100 text-emerald-700'
-                                              : m.stabilityLabel === 'Medium'
-                                                ? 'bg-amber-100 text-amber-700'
-                                                : 'bg-rose-100 text-rose-700'
-                                          }`}>
-                                            {m.stabilityLabel} stability
                                           </span>
                                         )
                                       })()}
@@ -1089,6 +983,16 @@ export default function PromptsPage() {
                                       <span className="text-sm font-semibold text-slate-800">
                                         {getSentimentBreakdown(prompt.sentiment).positive}%
                                       </span>
+                                    </div>
+                                    <div className="flex flex-col text-xs text-slate-500">
+                                      <div className="flex items-center gap-2">
+                                        <div className="h-2 w-16 rounded-full bg-slate-100">
+                                          <div className="h-2 rounded-full bg-sky-500" style={{ width: `${prompt.visibility ?? 0}%` }} />
+                                        </div>
+                                        <span className="text-sm font-semibold text-slate-800">
+                                          {prompt.visibility !== null ? `${prompt.visibility}%` : '\u2014'}
+                                        </span>
+                                      </div>
                                     </div>
                                     <div className="flex items-center gap-1.5">
                                       <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-xs font-semibold">
@@ -1196,14 +1100,6 @@ export default function PromptsPage() {
                                             Based on {discoverySummary.totalRuns} runs
                                           </p>
                                         </div>
-                                        <div className="text-right">
-                                          <span className={`px-2 py-1 text-xs rounded-full ${discoverySummary.stabilityTone}`}>
-                                            {discoverySummary.stabilityLabel}
-                                          </span>
-                                          <div className="text-xs text-slate-400 mt-1">
-                                            Stability {stabilityDisplay}
-                                          </div>
-                                        </div>
                                       </div>
                                       <div>
                                         <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">
@@ -1226,15 +1122,36 @@ export default function PromptsPage() {
                                         )}
                                       </div>
                                     </div>
+                                  ) : prompt.category === 'comparison' ? (
+                                    <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+                                      <div className="flex items-start justify-between gap-4">
+                                        <div>
+                                          <p className="text-xs uppercase tracking-wide text-slate-400">
+                                            Win / Tie / Loss summary
+                                          </p>
+                                        </div>
+                                        <div className="text-right text-xs text-slate-400">
+                                          Based on {prompt.sentiment?.total ?? 0} runs
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-3">
+                                        <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 text-sm font-semibold">
+                                          W {prompt.sentiment?.positive ?? 0}
+                                        </span>
+                                        <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-600 text-sm font-semibold">
+                                          T {prompt.sentiment?.neutral ?? 0}
+                                        </span>
+                                        <span className="px-3 py-1 rounded-full bg-rose-100 text-rose-700 text-sm font-semibold">
+                                          L {prompt.sentiment?.negative ?? 0}
+                                        </span>
+                                      </div>
+                                    </div>
                                   ) : (
                                     <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
                                       <div className="flex items-start justify-between gap-4">
                                         <div>
                                           <p className="text-xs uppercase tracking-wide text-slate-400">
                                             Sentiment summary
-                                          </p>
-                                          <p className="text-xs text-slate-400 mt-1">
-                                            Comparison prompts map wins/ties/losses to sentiment.
                                           </p>
                                         </div>
                                         <div className="text-right text-xs text-slate-400">
@@ -1252,7 +1169,7 @@ export default function PromptsPage() {
                                         {topAnswers.map((sim: any) => (
                                           <div key={sim.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
                                             <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
-                                              <span>{sim.aiModel}</span>
+                                              <span>{sim.aiModel?.includes('gemini') ? 'Gemini' : sim.aiModel?.includes('sonar') || sim.aiModel?.includes('perplexity') ? 'Perplexity' : 'GPT'}</span>
                                               <span>{new Date(sim.createdAt).toLocaleDateString()}</span>
                                             </div>
                                             <p className="line-clamp-3">{sim.responseText}</p>
@@ -1324,7 +1241,7 @@ export default function PromptsPage() {
                                             <div className="flex items-center gap-2">
                                               <PlatformIcon platform={sim.aiProvider} />
                                               <span className="text-sm font-medium text-slate-700">
-                                                {sim.aiModel}
+                                                {sim.aiModel?.includes('gemini') ? 'Gemini' : sim.aiModel?.includes('sonar') || sim.aiModel?.includes('perplexity') ? 'Perplexity' : 'GPT'}
                                               </span>
                                               <span className="text-xs text-slate-400">
                                                 {new Date(sim.createdAt).toLocaleString()}
@@ -1476,98 +1393,6 @@ export default function PromptsPage() {
               </motion.div>
             )}
 
-            {promptRows.length > 0 && (
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.7 }}
-              >
-              <Card className="border-slate-200/60 bg-white/90 backdrop-blur-sm shadow-sm">
-                <CardContent className="p-6 space-y-4">
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                    <div>
-                      <div className="flex items-center gap-2 mb-2">
-                        <div className="p-2 rounded-xl bg-purple-500/10 text-purple-600">
-                          <BarChart3 className="w-5 h-5" />
-                        </div>
-                        <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Coverage matrix</span>
-                      </div>
-                      <h2 className="text-xl font-bold text-slate-900">Prompt × platform coverage</h2>
-                      <p className="text-sm text-slate-500 mt-1">Discovery prompts only. Spot gaps where visibility underperforms on specific engines.</p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {['visibility', 'avgPosition'].map(metric => (
-                        <motion.button
-                          key={metric}
-                          whileHover={{ scale: 1.02 }}
-                          whileTap={{ scale: 0.98 }}
-                          onClick={() => setCoverageMetric(metric)}
-                          className={`px-4 py-2 rounded-xl text-sm font-semibold border transition-all ${
-                            coverageMetric === metric
-                              ? 'bg-gradient-to-r from-slate-900 to-slate-800 text-white border-slate-900 shadow-sm'
-                              : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                          }`}
-                        >
-                          {metric === 'visibility' ? 'Discovery visibility' : 'Discovery avg position'}
-                        </motion.button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {bucketFilter !== 'discovery' ? (
-                    <div className="text-sm text-slate-500 border border-dashed border-slate-200 rounded-lg p-6">
-                      Coverage matrix is available for discovery prompts only. Switch to the Discovery tab to view it.
-                    </div>
-                  ) : coveragePlatforms.length === 0 || coverageRows.length === 0 ? (
-                    <div className="text-sm text-slate-500 border border-dashed border-slate-200 rounded-lg p-6">
-                      Run simulations to populate the coverage matrix.
-                    </div>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <div
-                        className="grid gap-2 text-sm"
-                        style={{ gridTemplateColumns: `minmax(240px, 2fr) repeat(${coveragePlatforms.length}, minmax(160px, 1fr))` }}
-                      >
-                        <div className="text-xs uppercase tracking-wide text-slate-400">Prompt</div>
-                        {coveragePlatforms.map((platform: string) => (
-                          <div key={platform} className="text-xs uppercase tracking-wide text-slate-400">
-                            {platform}
-                          </div>
-                        ))}
-
-                        {coverageRows.map((row: any) => (
-                          <div key={row.promptId} className="contents">
-                            <div className="pr-2">
-                              <p className="font-medium text-slate-700 line-clamp-2">{row.promptText}</p>
-                              <p className="text-xs text-slate-400 mt-1">
-                                {row.topic ? `${row.topic} • ` : ''}{row.category || 'general'}
-                              </p>
-                            </div>
-                            {coveragePlatforms.map((platform: string) => {
-                              const cell = row.values?.[platform]
-                              const intensity = getCoverageIntensity(cell)
-                              return (
-                                <div
-                                  key={`${row.promptId}-${platform}`}
-                                  className="rounded-lg border border-slate-200 p-3"
-                                  style={{ backgroundColor: `rgba(16, 185, 129, ${0.06 + intensity * 0.5})` }}
-                                >
-                                  <div className="flex items-center justify-between text-xs text-slate-500">
-                                    <span className="font-semibold text-slate-800">{formatCoverageValue(cell)}</span>
-                                    <span>{cell?.mentions ?? 0}/{cell?.totalSimulations ?? 0}</span>
-                                  </div>
-                                </div>
-                              )
-                            })}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-              </motion.div>
-            )}
       </div>
     </AppShell>
   )

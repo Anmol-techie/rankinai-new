@@ -207,6 +207,7 @@ const buildMarketView = (
 const buildCompetitorStats = (
   simulations: Array<{
     mentionsCompetitors: any
+    responseText?: string | null
   }>,
   competitorNames: string[]
 ): { stats: Map<string, CompetitorStats>; totalSimulations: number } => {
@@ -232,25 +233,45 @@ const buildCompetitorStats = (
   })
 
   simulations.forEach(sim => {
-    if (!Array.isArray(sim.mentionsCompetitors)) return
-    sim.mentionsCompetitors.forEach((comp: any) => {
-      const compName = typeof comp?.name === 'string' ? comp.name : ''
-      if (!compName) return
-      const canonicalName = competitorKeyMap.get(compName.toLowerCase())
-      if (!canonicalName) return
-      const entry = stats.get(canonicalName)
-      if (!entry) return
-      if (comp.mentioned) {
-        entry.mentions += 1
-        if (comp.position === 1) {
-          entry.firstPositions += 1
+    // Track which competitors were found in the mentionsCompetitors JSON
+    const foundInJson = new Set<string>()
+
+    if (Array.isArray(sim.mentionsCompetitors)) {
+      sim.mentionsCompetitors.forEach((comp: any) => {
+        const compName = typeof comp?.name === 'string' ? comp.name : ''
+        if (!compName) return
+        const canonicalName = competitorKeyMap.get(compName.toLowerCase())
+        if (!canonicalName) return
+        foundInJson.add(canonicalName)
+        const entry = stats.get(canonicalName)
+        if (!entry) return
+        if (comp.mentioned) {
+          entry.mentions += 1
+          if (comp.position === 1) {
+            entry.firstPositions += 1
+          }
+          if (typeof comp.position === 'number') {
+            entry.positionSum += comp.position
+            entry.positionCount += 1
+          }
         }
-        if (typeof comp.position === 'number') {
-          entry.positionSum += comp.position
-          entry.positionCount += 1
+      })
+    }
+
+    // For competitors not found in the JSON (added after simulation ran),
+    // fall back to text search in the raw AI response
+    const responseLower = (sim.responseText || '').toLowerCase()
+    if (responseLower) {
+      competitorNames.forEach(name => {
+        if (!name || foundInJson.has(name)) return
+        if (responseLower.includes(name.toLowerCase())) {
+          const entry = stats.get(name)
+          if (entry) {
+            entry.mentions += 1
+          }
         }
-      }
-    })
+      })
+    }
   })
 
   return { stats, totalSimulations }
@@ -371,8 +392,21 @@ router.get('/company/:companyId/sov', async (req: AuthRequest, res, next) => {
       ? (companyMentions / totalSimulations) * 100
       : 0
 
-    const firstPositionRate = totalSimulations > 0
-      ? (firstPositions / totalSimulations) * 100
+    // First Choice Rate: prompts where company was #1 / total discovery+comparison prompts
+    const dcSims = simulations.filter(s =>
+      isDiscoveryCategory(s.prompt?.category) || isComparisonCategory(s.prompt?.category)
+    )
+    const promptFirstChoice = new Map<string, boolean>()
+    dcSims.forEach(sim => {
+      if (!sim.prompt) return
+      const pid = sim.prompt.id
+      if (!promptFirstChoice.has(pid)) promptFirstChoice.set(pid, false)
+      if (sim.recommendationPosition === 1) promptFirstChoice.set(pid, true)
+    })
+    const totalDcPrompts = promptFirstChoice.size
+    const firstChoicePrompts = Array.from(promptFirstChoice.values()).filter(Boolean).length
+    const firstPositionRate = totalDcPrompts > 0
+      ? (firstChoicePrompts / totalDcPrompts) * 100
       : 0
 
     const mentionedWithPosition = discoverySimulations.filter(
@@ -1420,8 +1454,9 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
       simulations.forEach(sim => {
         if (isComparisonCategory(category)) {
           const pos = sim.recommendationPosition
-          if (pos === 1) counts.positive += 1
-          else if (pos && pos > 1 && sim.mentionsCompany) counts.neutral += 1
+          const quality = (sim as any).presenceQuality
+          if (pos === 1 || (!pos && quality === 'PRIMARY')) counts.positive += 1
+          else if ((pos && pos > 1 && sim.mentionsCompany) || (!pos && sim.mentionsCompany && (quality === 'SECONDARY' || quality === 'MENTION'))) counts.neutral += 1
           else counts.negative += 1
         } else if (isTrustCategory(category)) {
           if (sim.sentiment === 'positive') counts.positive += 1
@@ -1443,9 +1478,11 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
       const currentSimulations = prompt.simulations.filter(sim => sim.createdAt >= currentStart)
       const previousSimulations = prompt.simulations.filter(sim => sim.createdAt < currentStart)
       const isDiscovery = isDiscoveryCategory(prompt.category)
-      const currentStats = buildVisibilityStats(isDiscovery ? currentSimulations : [])
-      const previousStats = buildVisibilityStats(isDiscovery ? previousSimulations : [])
-      const hasPrevious = isDiscovery && previousStats.totalSimulations > 0
+      const isComparison = isComparisonCategory(prompt.category)
+      const showVisibility = isDiscovery || isComparison
+      const currentStats = buildVisibilityStats(showVisibility ? currentSimulations : [])
+      const previousStats = buildVisibilityStats(showVisibility ? previousSimulations : [])
+      const hasPrevious = showVisibility && previousStats.totalSimulations > 0
       const promptTags = Array.isArray(prompt.tags) ? prompt.tags : []
       const sentimentStats = isDiscovery
         ? null
@@ -1469,9 +1506,9 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
         avgPresenceQuality: Number(currentStats.avgPresenceQuality.toFixed(2)),
         totalSimulations: currentStats.totalSimulations,
         mentions: currentStats.mentions,
-        mentionRate: isDiscovery ? Number(currentStats.mentionRate.toFixed(1)) : null,
-        visibility: isDiscovery ? Number(currentStats.visibility.toFixed(1)) : null,
-        avgPosition: isDiscovery ? currentStats.avgPosition : null,
+        mentionRate: showVisibility ? Number(currentStats.mentionRate.toFixed(1)) : null,
+        visibility: showVisibility ? Number(currentStats.visibility.toFixed(1)) : null,
+        avgPosition: showVisibility ? currentStats.avgPosition : null,
         platforms,
         lastRunAt: currentStats.lastRunAt,
         sentiment: sentimentStats,
@@ -1480,9 +1517,9 @@ router.get('/company/:companyId/prompts', async (req: AuthRequest, res, next) =>
         previous: {
           totalSimulations: previousStats.totalSimulations,
           mentions: previousStats.mentions,
-          mentionRate: isDiscovery ? Number(previousStats.mentionRate.toFixed(1)) : null,
-          visibility: isDiscovery ? Number(previousStats.visibility.toFixed(1)) : null,
-          avgPosition: isDiscovery ? previousStats.avgPosition : null,
+          mentionRate: showVisibility ? Number(previousStats.mentionRate.toFixed(1)) : null,
+          visibility: showVisibility ? Number(previousStats.visibility.toFixed(1)) : null,
+          avgPosition: showVisibility ? previousStats.avgPosition : null,
         },
         delta: {
           visibility: hasPrevious
@@ -2087,21 +2124,36 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
       absent: discoverySims.filter(s => !(s as any).presenceQuality || (s as any).presenceQuality === 'ABSENT').length,
     }
 
-    // Legacy metrics
+    // Legacy metrics (discovery only for visibility/mentions)
     const companyMentions = discoverySims.filter(s => s.mentionsCompany).length
-    const firstPositions = discoverySims.filter(s => s.recommendationPosition === 1).length
     const legacyShareOfVoice = totalSimulations > 0 ? (companyMentions / totalSimulations) * 100 : 0
+
+    // First Choice Rate: number of prompts where company was #1 / total discovery+comparison prompts
+    const discoveryAndComparisonSims = simulations.filter(sim =>
+      isDiscoveryCategory(sim.prompt?.category) || isComparisonCategory(sim.prompt?.category)
+    )
+    const firstPositions = discoveryAndComparisonSims.filter(s => s.recommendationPosition === 1).length
+    // Group by prompt and check if company got position 1 in at least one sim
+    const dcPromptFirstChoice = new Map<string, boolean>()
+    discoveryAndComparisonSims.forEach(sim => {
+      if (!sim.prompt) return
+      const pid = sim.prompt.id
+      if (!dcPromptFirstChoice.has(pid)) dcPromptFirstChoice.set(pid, false)
+      if (sim.recommendationPosition === 1) dcPromptFirstChoice.set(pid, true)
+    })
+    const dcTotalPrompts = dcPromptFirstChoice.size
+    const dcFirstChoicePrompts = Array.from(dcPromptFirstChoice.values()).filter(Boolean).length
 
     // =========================================================================
     // Trust & Comparison Insights (Spec Sections 2-3)
     // =========================================================================
-    // Trust + Comparison sentiment distribution (comparison + trust_validation only)
-    const brandAwareSims = sentimentSimulations
+    // Trust sentiment distribution (trust_validation only — not comparison)
+    const trustOnlySims = simulations.filter(sim => isTrustCategory(sim.prompt?.category))
     const trustFraming = {
-      positive: brandAwareSims.filter(s => s.sentiment === 'positive').length,
-      neutral: brandAwareSims.filter(s => s.sentiment === 'neutral' || !s.sentiment).length,
-      negative: brandAwareSims.filter(s => s.sentiment === 'negative').length,
-      total: brandAwareSims.length,
+      positive: trustOnlySims.filter(s => s.sentiment === 'positive').length,
+      neutral: trustOnlySims.filter(s => s.sentiment === 'neutral' || !s.sentiment).length,
+      negative: trustOnlySims.filter(s => s.sentiment === 'negative').length,
+      total: trustOnlySims.length,
     }
 
     // Comparison outcomes (from comparison bucket prompts)
@@ -2111,8 +2163,9 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
     const comparisonOutcomes = { wins: 0, losses: 0, ties: 0, total: comparisonSims.length }
     comparisonSims.forEach(sim => {
       const pos = sim.recommendationPosition
-      if (pos === 1) comparisonOutcomes.wins += 1
-      else if (pos && pos > 1 && sim.mentionsCompany) comparisonOutcomes.ties += 1
+      const quality = (sim as any).presenceQuality
+      if (pos === 1 || (!pos && quality === 'PRIMARY')) comparisonOutcomes.wins += 1
+      else if ((pos && pos > 1 && sim.mentionsCompany) || (!pos && sim.mentionsCompany && (quality === 'SECONDARY' || quality === 'MENTION'))) comparisonOutcomes.ties += 1
       else comparisonOutcomes.losses += 1
     })
 
@@ -2240,8 +2293,8 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
       legacyShareOfVoice: Number(legacyShareOfVoice.toFixed(1)),
       companyMentions,
       firstPositions,
-      firstPositionRate: totalSimulations > 0
-        ? Number(((firstPositions / totalSimulations) * 100).toFixed(1))
+      firstPositionRate: dcTotalPrompts > 0
+        ? Number(((dcFirstChoicePrompts / dcTotalPrompts) * 100).toFixed(1))
         : 0,
 
       // Trust & Comparison insights

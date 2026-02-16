@@ -8,7 +8,6 @@ interface ScheduleConfig {
   frequency: ScheduleFrequency
   timezone: string
   models: string[]
-  runsPerPrompt: number
 }
 
 class SchedulerService {
@@ -179,7 +178,6 @@ class SchedulerService {
         company.id,
         models,
         run.id,
-        company.scheduleRunsPerPrompt
       )
 
       // Get final run status
@@ -278,9 +276,6 @@ class SchedulerService {
     }
     if (config.models) {
       updateData.scheduleModels = config.models
-    }
-    if (config.runsPerPrompt !== undefined) {
-      updateData.scheduleRunsPerPrompt = config.runsPerPrompt
     }
 
     // Calculate next run time if enabling

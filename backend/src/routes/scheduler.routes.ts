@@ -30,14 +30,13 @@ router.get('/company/:companyId', async (req: Request, res: Response) => {
 router.put('/company/:companyId', async (req: Request, res: Response) => {
   try {
     const { companyId } = req.params
-    const { enabled, frequency, timezone, models, runsPerPrompt } = req.body
+    const { enabled, frequency, timezone, models } = req.body
 
     const schedule = await schedulerService.updateSchedule(companyId, {
       enabled,
       frequency,
       timezone,
       models,
-      runsPerPrompt,
     })
 
     res.json(schedule)

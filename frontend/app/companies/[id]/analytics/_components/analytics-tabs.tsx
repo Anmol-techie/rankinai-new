@@ -4,9 +4,7 @@ import type { AnalyticsTab } from '@/lib/analytics-types'
 
 const TABS: { key: AnalyticsTab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
-  { key: 'competitors', label: 'Competitors' },
   { key: 'platforms', label: 'Platforms' },
-  { key: 'topics', label: 'Topics' },
   { key: 'citations', label: 'Citations' },
 ]
 

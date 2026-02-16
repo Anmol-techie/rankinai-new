@@ -348,13 +348,14 @@ Each prompt must include "bucket" with one of: ${bucketTypes.join(', ')}.
 Bucket guidance:
 - discovery: category-only suggestions, brand-agnostic.
 - comparison: compare options, tradeoffs, or "A vs B" without competitor names.
-- trust_validation: ask about trust, safety, legitimacy, reputation, or reviews.
+- trust_validation: ask about trust, safety, legitimacy, reputation, or reviews. MUST ALWAYS mention the brand name.
 
 2) BRAND AWARENESS LABELING
 - Each prompt must include "brandAwareness": "known" or "unknown".
 - brandAwareness = "known": prompt MUST mention the brand name from context.
 - brandAwareness = "unknown": prompt must NOT mention any brand or competitor names.
 - Discovery bucket must be brandAwareness = "unknown".
+- trust_validation bucket must ALWAYS be brandAwareness = "known" (always include the brand name).
 
 3) PROMPTS MUST ASK FOR SUGGESTIONS / RANKINGS (NOT SOLUTIONS)
 - Every prompt must clearly request: recommendations, best options, top lists, comparisons, alternatives, shortlists.

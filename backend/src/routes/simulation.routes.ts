@@ -57,10 +57,9 @@ router.post('/run', async (req: AuthRequest, res, next) => {
 // Run simulations for a prompt using default models
 router.post('/run-defaults', async (req: AuthRequest, res, next) => {
   try {
-    const { promptId, models, runsPerPrompt } = z.object({
+    const { promptId, models } = z.object({
       promptId: z.string(),
       models: z.array(z.string()).optional(),
-      runsPerPrompt: z.number().int().min(1).max(10).optional(),
     }).parse(req.body)
 
     const prompt = await prisma.prompt.findUnique({
@@ -74,21 +73,20 @@ router.post('/run-defaults', async (req: AuthRequest, res, next) => {
 
     const filteredModels = (models || []).filter(Boolean)
     const modelsToUse = filteredModels.length > 0 ? filteredModels : getDefaultSimulationModels()
-    const runCount = runsPerPrompt ?? 1
     const run = await prisma.simulationRun.create({
       data: {
         companyId: prompt.companyId,
         status: 'RUNNING',
         models: modelsToUse,
         totalPrompts: 1,
-        totalTasks: modelsToUse.length * runCount,
+        totalTasks: modelsToUse.length,
         startedAt: new Date(),
       },
     })
 
-    simulationService.runPromptSimulationSet(promptId, modelsToUse, run.id, runCount).catch(console.error)
+    simulationService.runPromptSimulationSet(promptId, modelsToUse, run.id).catch(console.error)
 
-    res.json({ message: 'Prompt simulations started', totalTasks: modelsToUse.length * runCount, runId: run.id })
+    res.json({ message: 'Prompt simulations started', totalTasks: modelsToUse.length, runId: run.id })
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ message: 'Invalid input', errors: error.errors })
@@ -100,11 +98,10 @@ router.post('/run-defaults', async (req: AuthRequest, res, next) => {
 // Run batch simulation
 router.post('/batch', async (req: AuthRequest, res, next) => {
   try {
-    const { companyId, models, force, runsPerPrompt } = z.object({
+    const { companyId, models, force } = z.object({
       companyId: z.string(),
       models: z.array(z.string()).optional(),
       force: z.boolean().optional(),
-      runsPerPrompt: z.number().int().min(1).max(10).optional(),
     }).parse(req.body)
 
     // Check for existing running batch (unless force=true)
@@ -156,18 +153,9 @@ router.post('/batch', async (req: AuthRequest, res, next) => {
       return res.status(400).json({ message: 'No active prompts to simulate' })
     }
 
-    const company = await prisma.company.findUnique({
-      where: { id: companyId },
-      select: { analyzedData: true },
-    })
-    const analyzedData = (company?.analyzedData as any) || {}
-    const savedRuns = Number(analyzedData?.brandHub?.promptSettings?.runsPerPrompt)
-    const defaultRuns = Number.isFinite(savedRuns) && savedRuns > 0 ? Math.min(10, Math.floor(savedRuns)) : 3
-    const runCount = runsPerPrompt ?? defaultRuns
-
     const filteredModels = (models || []).filter(Boolean)
     const modelsToUse = filteredModels.length > 0 ? filteredModels : getDefaultSimulationModels()
-    const totalTasks = prompts.length * modelsToUse.length * runCount
+    const totalTasks = prompts.length * modelsToUse.length
 
     const run = await prisma.simulationRun.create({
       data: {
@@ -181,9 +169,9 @@ router.post('/batch', async (req: AuthRequest, res, next) => {
     })
 
     // Run in background (in production, use job queue)
-    simulationService.runBatchSimulation(companyId, modelsToUse, run.id, runCount).catch(console.error)
+    simulationService.runBatchSimulation(companyId, modelsToUse, run.id).catch(console.error)
 
-    res.json({ message: 'Batch simulation started', totalTasks, runId: run.id, runsPerPrompt: runCount })
+    res.json({ message: 'Batch simulation started', totalTasks, runId: run.id })
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ message: 'Invalid input', errors: error.errors })

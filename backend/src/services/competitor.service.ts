@@ -215,18 +215,6 @@ export class CompetitorService {
    * This should be called after running simulations to keep competitors dynamic
    */
   async syncCompetitorsFromDiscovered(companyId: string): Promise<void> {
-    const MAX_COMPETITORS = 10
-
-    // Get company info for relevance scoring
-    const company = await prisma.company.findUnique({
-      where: { id: companyId },
-    })
-
-    if (!company) return
-
-    const analyzedData = (company.analyzedData as any) || {}
-    const brandHub = analyzedData.brandHub || {}
-
     // Get all discovered competitors (not ignored)
     const discovered = await prisma.discoveredCompetitor.findMany({
       where: { companyId, isIgnored: false },
@@ -235,211 +223,67 @@ export class CompetitorService {
 
     if (discovered.length === 0) return
 
-    // Score each discovered competitor for relevance
-    const scored = await this.scoreCompetitorsForRelevance(
-      company,
-      analyzedData,
-      brandHub,
-      discovered
-    )
-
-    // Get top 10 by combined score
-    const top10 = scored
-      .sort((a, b) => b.combinedScore - a.combinedScore)
-      .slice(0, MAX_COMPETITORS)
-
-    // Update Competitor table - remove old auto-discovered ones, add new top 10
-    await prisma.$transaction(async (tx) => {
-      // Delete all auto-synced competitors (keep manual ones)
-      await tx.competitor.deleteMany({
-        where: {
-          companyId,
-          source: { in: ['AUTO_DISCOVERED', 'SIMULATION_DISCOVERED', 'AUTO_SYNCED'] },
-        },
-      })
-
-      // Add new top 10
-      if (top10.length > 0) {
-        await tx.competitor.createMany({
-          data: top10.map(c => ({
-            companyId,
-            name: c.name,
-            overview: c.reason || 'Discovered from AI responses',
-            source: 'AUTO_SYNCED',
-            confidenceScore: c.combinedScore,
-          })),
-          skipDuplicates: true,
-        })
-      }
-
-      // Mark them as tracked in discovered table
-      await tx.discoveredCompetitor.updateMany({
-        where: {
-          companyId,
-          name: { in: top10.map(c => c.name) },
-        },
-        data: { isTracked: true },
-      })
-
-      // Mark others as not tracked
-      await tx.discoveredCompetitor.updateMany({
-        where: {
-          companyId,
-          name: { notIn: top10.map(c => c.name) },
-        },
-        data: { isTracked: false },
-      })
+    // Get existing competitor names to avoid duplicates
+    const existing = await prisma.competitor.findMany({
+      where: { companyId },
+      select: { name: true },
     })
+    const existingNames = new Set(existing.map(c => c.name.toLowerCase()))
 
-    console.log(`Synced top ${top10.length} competitors for company ${companyId}`)
-  }
+    // Add any newly discovered competitors that don't already exist — never delete anything
+    const newEntries = discovered.filter(d => !existingNames.has(d.name.toLowerCase()))
 
-  /**
-   * Score discovered competitors for relevance to the company
-   */
-  private async scoreCompetitorsForRelevance(
-    company: any,
-    analyzedData: any,
-    brandHub: any,
-    discovered: any[]
-  ): Promise<Array<{ name: string; combinedScore: number; reason: string }>> {
-    // Get location info
-    const locationSettings = brandHub?.locationSettings || {}
-    const companyLocations = [
-      ...(locationSettings.primaryLocations || []),
-      ...(locationSettings.serviceAreas || []),
-    ].filter(Boolean).join(', ')
-
-    // Build context for AI scoring
-    const companyContext = `
-Company: ${company.name}
-Industry: ${analyzedData.industry || 'Unknown'}
-Business: ${company.overview || ''}
-Locations: ${companyLocations || 'Global'}
-Target Audience: ${(analyzedData.targetAudience || []).join(', ') || 'General'}
-`
-
-    // For efficiency, batch score all competitors with one AI call
-    const competitorList = discovered.map(d => ({
-      name: d.name,
-      mentionCount: d.mentionCount,
-      confidenceScore: d.confidenceScore,
-      contexts: ((d.sampleContexts as string[]) || []).slice(0, 2).join(' | '),
-    }))
-
-    try {
-      const response = await openai.chat.completions.create({
-        model: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
-        messages: [
-          {
-            role: 'system',
-            content: `You are a competitive intelligence analyst. Score how relevant each competitor is to the company based on:
-1. Same industry/business type (0-0.4)
-2. Same geographic market/location (0-0.3)
-3. Same target audience (0-0.3)
-
-Return a relevance score from 0 to 1 for each competitor.`,
-          },
-          {
-            role: 'user',
-            content: `Score these competitors for relevance to this company:
-
-${companyContext}
-
-Competitors to score:
-${competitorList.map((c, i) => `${i + 1}. ${c.name} (mentioned ${c.mentionCount}x): ${c.contexts}`).join('\n')}
-
-Return JSON:
-{
-  "scores": [
-    { "name": "Competitor Name", "relevanceScore": 0.85, "reason": "Brief reason" }
-  ]
-}
-
-IMPORTANT:
-- Score 0.7+ for direct competitors (same business, same market)
-- Score 0.4-0.7 for indirect competitors (related business or different market)
-- Score below 0.4 for tangentially related companies
-- Consider if they serve the same geographic market
-- Return scores for ALL competitors listed`,
-          },
-        ],
-        response_format: { type: 'json_object' },
-        max_completion_tokens: 2000,
-        temperature: 0.3,
-      })
-
-      const result = response.choices[0].message.content
-      if (!result) {
-        // Fall back to mention-based scoring
-        return this.fallbackScoring(discovered)
-      }
-
-      const parsed = JSON.parse(result)
-      const aiScores = new Map<string, { relevanceScore: number; reason: string }>()
-
-      for (const score of parsed.scores || []) {
-        aiScores.set(score.name.toLowerCase(), {
-          relevanceScore: score.relevanceScore,
-          reason: score.reason,
-        })
-      }
-
-      // Combine AI relevance score with mention frequency
-      return discovered.map(d => {
-        const aiScore = aiScores.get(d.name.toLowerCase())
-        const relevance = aiScore?.relevanceScore || 0.5
-        const reason = aiScore?.reason || 'Discovered from AI responses'
-
-        // Combined score: 50% relevance, 30% mention frequency, 20% confidence
-        const mentionScore = Math.min(d.mentionCount / 20, 1) // Cap at 20 mentions
-        const combinedScore = (relevance * 0.5) + (mentionScore * 0.3) + (d.confidenceScore * 0.2)
-
-        return {
+    if (newEntries.length > 0) {
+      await prisma.competitor.createMany({
+        data: newEntries.map(d => ({
+          companyId,
           name: d.name,
-          combinedScore: Math.round(combinedScore * 100) / 100,
-          reason,
-        }
+          overview: ((d.sampleContexts as string[]) || [])[0] || 'Discovered from AI responses',
+          source: 'SIMULATION_DISCOVERED',
+          confidenceScore: d.confidenceScore,
+        })),
+        skipDuplicates: true,
       })
-    } catch (error) {
-      console.error('AI scoring failed, using fallback:', error)
-      return this.fallbackScoring(discovered)
     }
-  }
 
-  /**
-   * Fallback scoring based on mention count and confidence only
-   */
-  private fallbackScoring(discovered: any[]): Array<{ name: string; combinedScore: number; reason: string }> {
-    return discovered.map(d => {
-      const mentionScore = Math.min(d.mentionCount / 20, 1)
-      const combinedScore = (mentionScore * 0.6) + (d.confidenceScore * 0.4)
-
-      return {
-        name: d.name,
-        combinedScore: Math.round(combinedScore * 100) / 100,
-        reason: 'Discovered from AI responses',
+    // Update confidence scores for existing simulation-discovered competitors based on mention data
+    for (const d of discovered) {
+      if (existingNames.has(d.name.toLowerCase())) {
+        await prisma.competitor.updateMany({
+          where: {
+            companyId,
+            name: { equals: d.name, mode: 'insensitive' },
+            source: { in: ['SIMULATION_DISCOVERED', 'AUTO_SYNCED'] },
+          },
+          data: { confidenceScore: d.confidenceScore },
+        })
       }
+    }
+
+    // Mark all as tracked
+    await prisma.discoveredCompetitor.updateMany({
+      where: { companyId, isIgnored: false },
+      data: { isTracked: true },
     })
+
+    console.log(`Synced ${newEntries.length} new competitors for company ${companyId} (total discovered: ${discovered.length})`)
   }
 
   /**
    * Get current active competitors (for leaderboard)
    */
   async getActiveCompetitors(companyId: string): Promise<any[]> {
-    // First try to get synced competitors
+    // Return ALL competitors sorted by confidence — never cap or delete
     let competitors = await prisma.competitor.findMany({
       where: { companyId },
       orderBy: { confidenceScore: 'desc' },
-      take: 10,
     })
 
-    // If no competitors, try to sync from discovered
+    // If no competitors yet, try to sync from discovered
     if (competitors.length === 0) {
       const discovered = await prisma.discoveredCompetitor.findMany({
         where: { companyId, isIgnored: false },
         orderBy: [{ mentionCount: 'desc' }],
-        take: 10,
       })
 
       if (discovered.length > 0) {
@@ -447,7 +291,6 @@ IMPORTANT:
         competitors = await prisma.competitor.findMany({
           where: { companyId },
           orderBy: { confidenceScore: 'desc' },
-          take: 10,
         })
       }
     }

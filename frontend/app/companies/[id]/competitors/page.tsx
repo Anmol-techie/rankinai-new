@@ -30,7 +30,6 @@ export default function CompetitorsPage() {
   const [selectedCompetitor, setSelectedCompetitor] = useState<any>(null)
   const [competitorDetails, setCompetitorDetails] = useState<Record<string, any>>({})
   const [detailLoading, setDetailLoading] = useState(false)
-  const [showAllVisibility, setShowAllVisibility] = useState(false)
   const [showAllClusters, setShowAllClusters] = useState(false)
 
   useEffect(() => {
@@ -178,37 +177,6 @@ export default function CompetitorsPage() {
       peripheral: sorted.slice(5),
     }
   }, [competitorCards])
-
-  const comparisonRows = useMemo(() => {
-    const rows = competitorComparison.map(item => ({
-      name: item.name,
-      shareOfVoice: item.shareOfVoice ?? 0,
-      mentions: item.mentions ?? 0,
-      totalSimulations: item.totalSimulations ?? 0,
-      firstPositions: item.firstPositions ?? 0,
-      deltaShareOfVoice: item.delta?.shareOfVoice ?? null,
-      deltaMentions: item.delta?.mentions ?? null,
-      rankChange: item.delta?.rankChange ?? null,
-      type: 'competitor',
-    }))
-
-    if (sovMetrics) {
-      rows.push({
-        name: company?.name || 'Your brand',
-        shareOfVoice: sovMetrics.shareOfVoice ?? 0,
-        mentions: sovMetrics.companyMentions ?? 0,
-        totalSimulations: sovMetrics.totalSimulations ?? 0,
-        firstPositions: sovMetrics.firstPositions ?? 0,
-        deltaShareOfVoice: null,
-        deltaMentions: null,
-        rankChange: null,
-        type: 'company',
-      })
-    }
-
-    rows.sort((a, b) => b.shareOfVoice - a.shareOfVoice)
-    return rows.map((row, index) => ({ ...row, rank: index + 1 }))
-  }, [competitorComparison, sovMetrics, company])
 
   const getTrendIndicator = (metrics: any): { label: string; icon: string; tone: 'positive' | 'negative' | 'neutral' } => {
     const delta = metrics?.delta?.shareOfVoice
@@ -536,8 +504,8 @@ export default function CompetitorsPage() {
                 </div>
 
                 <ClusterSection
-                  title="Direct replacements"
-                  description="Closest competitors with the most discovery share-of-voice overlap."
+                  title="Closest Competitor"
+                  description=""
                   competitors={competitorClusters.direct}
                   renderCompetitor={renderCompetitorCard}
                   icon={<Crown className="w-4 h-4" />}
@@ -573,150 +541,6 @@ export default function CompetitorsPage() {
                 />
               </motion.section>
             )}
-
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.7 }}
-            >
-            <Card className="border-slate-200/60 bg-white/90 backdrop-blur-sm shadow-sm">
-              <CardContent className="p-6">
-                <div className="flex items-center justify-between mb-6">
-                  <div className="flex items-center gap-3">
-                    <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600">
-                      <TrendingUp className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h2 className="text-xl font-bold text-slate-900">Discovery visibility</h2>
-                      <p className="text-sm text-slate-500">Discovery prompts only. Rank changes, deltas, and first-position wins.</p>
-                    </div>
-                  </div>
-                  {comparisonRows.length > 10 && (
-                    <button
-                      onClick={() => setShowAllVisibility(!showAllVisibility)}
-                      className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 transition-colors text-sm font-medium text-slate-700"
-                    >
-                      <span>{comparisonRows.length} brands</span>
-                      <svg
-                        className={`w-4 h-4 transition-transform ${showAllVisibility ? 'rotate-180' : ''}`}
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-                {comparisonRows.length === 0 ? (
-                  <div className="text-sm text-slate-500 text-center py-6">Run simulations to populate mention stats.</div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <div className="min-w-[760px]">
-                      <div className="grid grid-cols-[0.6fr_1.6fr_1fr_1fr_1fr_1fr] text-xs uppercase tracking-wide text-slate-400 pb-2 border-b border-slate-200">
-                        <span>Rank</span>
-                        <span>Brand</span>
-                        <span>Visibility Rate</span>
-                        <span>Discovery mentions</span>
-                        <span>First wins</span>
-                        <span>Trend</span>
-                      </div>
-                      <div className="divide-y divide-slate-100">
-                        {(showAllVisibility ? comparisonRows : comparisonRows.slice(0, 10)).map(row => {
-                          const rankChange = typeof row.rankChange === 'number'
-                            ? `${row.rankChange > 0 ? '↑' : row.rankChange < 0 ? '↓' : '→'}${Math.abs(row.rankChange)}`
-                            : '—'
-                          const trend = row.type === 'company'
-                            ? { icon: '—', label: '—', tone: 'neutral' }
-                            : getTrendIndicator({ delta: { shareOfVoice: row.deltaShareOfVoice } })
-                          return (
-                            <div key={`${row.type}-${row.name}`} className="grid grid-cols-[0.6fr_1.6fr_1fr_1fr_1fr_1fr] items-center py-3 text-sm">
-                              <div className="text-slate-700">
-                                #{row.rank}
-                                <span className="ml-2 text-xs text-slate-400">{rankChange}</span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span className={`h-2 w-2 rounded-full ${row.type === 'company' ? 'bg-emerald-500' : 'bg-slate-300'}`} />
-                                <span className={row.type === 'company' ? 'font-semibold text-slate-800' : 'text-slate-600'}>
-                                  {row.name}
-                                </span>
-                              </div>
-                              <div className="text-slate-700">
-                                {formatPercentage(row.shareOfVoice ?? 0)}
-                                <span className={`ml-2 text-xs ${
-                                  typeof row.deltaShareOfVoice === 'number'
-                                    ? row.deltaShareOfVoice >= 0
-                                      ? 'text-emerald-600'
-                                      : 'text-rose-500'
-                                    : 'text-slate-400'
-                                }`}>
-                                  {typeof row.deltaShareOfVoice === 'number'
-                                    ? `${row.deltaShareOfVoice > 0 ? '+' : ''}${row.deltaShareOfVoice.toFixed(1)}`
-                                    : '—'}
-                                </span>
-                              </div>
-                              <div className="text-slate-600">
-                                {row.mentions}
-                                <span className={`ml-2 text-xs ${
-                                  typeof row.deltaMentions === 'number'
-                                    ? row.deltaMentions >= 0
-                                      ? 'text-emerald-600'
-                                      : 'text-rose-500'
-                                    : 'text-slate-400'
-                                }`}>
-                                  {typeof row.deltaMentions === 'number'
-                                    ? `${row.deltaMentions > 0 ? '+' : ''}${row.deltaMentions}`
-                                    : '—'}
-                                </span>
-                              </div>
-                              <span className="text-slate-600">{row.firstPositions}</span>
-                              <span className={`text-sm ${
-                                trend.tone === 'positive'
-                                  ? 'text-emerald-600'
-                                  : trend.tone === 'negative'
-                                    ? 'text-rose-500'
-                                    : 'text-slate-500'
-                              }`}>
-                                {trend.icon} {trend.label}
-                              </span>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    {!showAllVisibility && comparisonRows.length > 10 && (
-                      <div className="pt-4 mt-4 border-t border-slate-200">
-                        <button
-                          onClick={() => setShowAllVisibility(true)}
-                          className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors text-sm font-medium text-slate-700"
-                        >
-                          <span>Show all {comparisonRows.length} brands</span>
-                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                          </svg>
-                        </button>
-                      </div>
-                    )}
-
-                    {showAllVisibility && comparisonRows.length > 10 && (
-                      <div className="pt-4 mt-4 border-t border-slate-200">
-                        <button
-                          onClick={() => setShowAllVisibility(false)}
-                          className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors text-sm font-medium text-slate-700"
-                        >
-                          <span>Show less</span>
-                          <svg className="w-4 h-4 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                          </svg>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-            </motion.div>
 
             <AnimatePresence>
             {showAddForm && (

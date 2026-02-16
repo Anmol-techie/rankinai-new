@@ -30,9 +30,8 @@ router.get('/company/:companyId', async (req: AuthRequest, res, next) => {
 // Update prompt selection for a company
 router.put('/company/:companyId/selection', async (req: AuthRequest, res, next) => {
   try {
-    const { promptIds, runsPerPrompt } = z.object({
+    const { promptIds } = z.object({
       promptIds: z.array(z.string()),
-      runsPerPrompt: z.number().int().min(1).max(10).optional(),
     }).parse(req.body)
 
     const uniquePromptIds = Array.from(new Set(promptIds))
@@ -64,40 +63,6 @@ router.put('/company/:companyId/selection', async (req: AuthRequest, res, next) 
         : []),
     ]
 
-    if (typeof runsPerPrompt === 'number') {
-      const company = await prisma.company.findUnique({
-        where: { id: req.params.companyId },
-        select: { analyzedData: true },
-      })
-
-      if (!company) {
-        return res.status(404).json({ message: 'Company not found' })
-      }
-
-      const analyzedData = (company.analyzedData as any) || {}
-      const brandHub = analyzedData.brandHub || {}
-      const updatedBrandHub = {
-        ...brandHub,
-        promptSettings: {
-          ...(brandHub.promptSettings || {}),
-          runsPerPrompt,
-        },
-        updatedAt: new Date().toISOString(),
-      }
-
-      operations.push(
-        prisma.company.update({
-          where: { id: req.params.companyId },
-          data: {
-            analyzedData: {
-              ...analyzedData,
-              brandHub: updatedBrandHub,
-            },
-          },
-        })
-      )
-    }
-
     await prisma.$transaction(operations)
 
     // Auto-trigger first simulation run after prompt selection (non-blocking).
@@ -116,8 +81,6 @@ router.put('/company/:companyId/selection', async (req: AuthRequest, res, next) 
       if (perplexityModel) models.push(perplexityModel)
       const modelsToUse = [...new Set(models)].length > 0 ? [...new Set(models)] : ['gpt-4.1-2025-04-14']
 
-      const runCount = runsPerPrompt ?? 3
-
       // Only trigger if no batch is already running for this company
       const existingRun = await prisma.simulationRun.findFirst({
         where: {
@@ -128,7 +91,7 @@ router.put('/company/:companyId/selection', async (req: AuthRequest, res, next) 
       })
 
       if (!existingRun) {
-        const totalTasks = uniquePromptIds.length * modelsToUse.length * runCount
+        const totalTasks = uniquePromptIds.length * modelsToUse.length
 
         const run = await prisma.simulationRun.create({
           data: {
@@ -142,18 +105,18 @@ router.put('/company/:companyId/selection', async (req: AuthRequest, res, next) 
         })
 
         simulationService
-          .runBatchSimulation(companyId, modelsToUse, run.id, runCount)
+          .runBatchSimulation(companyId, modelsToUse, run.id)
           .catch(err => console.error('[Auto Simulation] Failed after prompt selection:', err))
 
         console.log(
-          `[Auto Simulation] Triggered for company ${companyId}: ${uniquePromptIds.length} prompts x ${modelsToUse.length} models x ${runCount} runs = ${totalTasks} tasks`
+          `[Auto Simulation] Triggered for company ${companyId}: ${uniquePromptIds.length} prompts x ${modelsToUse.length} models = ${totalTasks} tasks`
         )
 
-        return res.json({ updated: uniquePromptIds.length, runsPerPrompt, simulationRunId: run.id })
+        return res.json({ updated: uniquePromptIds.length, simulationRunId: run.id })
       }
     }
 
-    res.json({ updated: uniquePromptIds.length, runsPerPrompt })
+    res.json({ updated: uniquePromptIds.length })
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ message: 'Invalid input', errors: error.errors })

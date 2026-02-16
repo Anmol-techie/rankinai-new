@@ -17,9 +17,7 @@ import {
 import type { AnalyticsTab } from '@/lib/analytics-types'
 import { AnalyticsTabs } from './_components/analytics-tabs'
 import { OverviewTab } from './_components/overview-tab'
-import { CompetitorsTab } from './_components/competitors-tab'
 import { PlatformsTab } from './_components/platforms-tab'
-import { TopicsTab } from './_components/topics-tab'
 import { CitationsTab } from './_components/citations-tab'
 
 export default function AnalyticsPage() {
@@ -107,18 +105,6 @@ export default function AnalyticsPage() {
           />
         )}
 
-        {activeTab === 'competitors' && (
-          <CompetitorsTab
-            companyId={companyId}
-            companyName={data.company?.name}
-            competitorComparison={data.competitorComparison}
-            marketView={data.marketView}
-            sovMetrics={data.sovMetrics}
-            topicMetrics={data.topicMetrics}
-            loaded={data.tabsLoaded.competitors}
-          />
-        )}
-
         {activeTab === 'platforms' && (
           <PlatformsTab
             companyName={data.company?.name}
@@ -126,20 +112,6 @@ export default function AnalyticsPage() {
             platformTrends={data.platformTrends}
             marketView={data.marketView}
             loaded={data.tabsLoaded.platforms}
-          />
-        )}
-
-        {activeTab === 'topics' && (
-          <TopicsTab
-            companyId={companyId}
-            topicMetrics={data.topicMetrics}
-            topicsDraft={data.topicsDraft}
-            setTopicsDraft={data.setTopicsDraft}
-            saveTopics={data.saveTopics}
-            savingTopics={data.savingTopics}
-            relevantPrompts={data.relevantPrompts}
-            loaded={data.tabsLoaded.topics}
-            onExportCSV={handleExportCSV}
           />
         )}
 

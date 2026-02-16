@@ -10,6 +10,36 @@ import type { EnhancedCitationInput, CitationExtractionResult } from '../types/c
 type Provider = 'openai' | 'gemini' | 'perplexity'
 type PresenceQualityType = 'PRIMARY' | 'SECONDARY' | 'MENTION' | 'ABSENT'
 
+const BLOCKED_COMPETITOR_NAMES = new Set([
+  // Original generic terms
+  'ai', 'app', 'tool', 'software', 'service', 'platform', 'solution', 'product',
+  // Social media / forums
+  'reddit', 'facebook', 'twitter', 'x', 'instagram', 'tiktok', 'linkedin',
+  'pinterest', 'snapchat', 'quora', 'threads', 'discord', 'telegram', 'whatsapp',
+  // Search engines
+  'google', 'bing', 'yahoo', 'duckduckgo', 'baidu', 'yandex',
+  // Video platforms
+  'youtube', 'vimeo', 'twitch', 'dailymotion',
+  // Reference / knowledge
+  'wikipedia', 'wikihow', 'medium', 'substack',
+  // News / media
+  'bbc', 'cnn', 'reuters', 'bloomberg', 'forbes', 'techcrunch',
+  'the verge', 'wired', 'mashable', 'huffpost',
+  // Dev / tech platforms
+  'github', 'stackoverflow', 'stack overflow', 'gitlab', 'npm',
+  // E-commerce (non-industry-specific)
+  'amazon', 'ebay', 'alibaba', 'etsy', 'shopify',
+  // Cloud / infra
+  'aws', 'azure', 'cloudflare',
+  // Mapping / utilities
+  'google maps', 'apple maps', 'waze',
+  // App stores
+  'app store', 'google play', 'play store',
+  // Other generic
+  'website', 'blog', 'article', 'review', 'reviews', 'guide',
+  'tutorial', 'comparison', 'list', 'company', 'business', 'agency',
+])
+
 const PRESENCE_WEIGHTS: Record<PresenceQualityType, number> = {
   PRIMARY: 100,
   SECONDARY: 70,
@@ -127,11 +157,19 @@ export class SimulationService {
         companyType: (prompt.company.analyzedData as any)?.companyType,
       })
 
-      // Analyze response
+      // Send top competitors (by confidence) to AI for position analysis;
+      // pass ALL competitor names for text-based mention matching.
+      const allCompetitorNames = prompt.company.competitors.map(c => c.name)
+      const topCompetitors = [...prompt.company.competitors]
+        .sort((a, b) => (b.confidenceScore ?? 0) - (a.confidenceScore ?? 0))
+        .slice(0, 20)
+        .map(c => c.name)
+
       const analysis = await this.analyzeResponse(
         response.answer,
         prompt.company.name,
-        prompt.company.competitors.map(c => c.name),
+        topCompetitors,
+        allCompetitorNames,
         response.provider,
         response.model,
         prompt.category || undefined
@@ -234,6 +272,7 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
     response: string,
     companyName: string,
     competitorNames: string[],
+    allCompetitorNames: string[],
     provider: Provider,
     model: string,
     promptCategory?: string
@@ -254,13 +293,161 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
   }> {
     const competitorList = competitorNames.length > 0 ? competitorNames.join(', ') : 'None'
 
-    const sentimentMode = promptCategory === 'trust_validation' ? 'trust_only' : 'null'
-    const comparisonMode = promptCategory === 'comparison' ? 'outcome_required' : 'outcome_null'
+    // Strip citation links from the response before analysis so the LLM
+    // doesn't confuse citation source domains with actual competitors.
+    // "[sitename.com](https://...)" → "sitename.com", "[Some Text](https://...)" → "Some Text"
+    const strippedResponse = response
+      .replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/g, '$1')  // keep link text, drop URL
+      .replace(/https?:\/\/[^\s)]+/g, '')                      // drop any remaining bare URLs
 
-    const analysisPrompt = `Analyze this AI response for brand mentions, ranking, trust sentiment, and evidence.
+    let analysisPrompt: string
+
+    if (promptCategory === 'comparison') {
+      // ── COMPARISON-SPECIFIC PROMPT ──
+      analysisPrompt = `Analyze this AI response for competitive positioning in a brand-agnostic comparison context.
 
 RESPONSE TO ANALYZE:
-"${response}"
+"${strippedResponse}"
+
+COMPANY TO TRACK: ${companyName}
+COMPANY ALIASES (treat as same brand if present): []
+KNOWN COMPETITORS: ${competitorList}
+
+PROMPT CATEGORY: comparison
+
+
+DEFINITIONS:
+
+A) MENTION
+- "mentioned" means the exact brand name OR any alias appears in the response text as a substring.
+- If not explicitly present, set mentioned=false.
+- Do NOT infer or guess.
+
+B) RANK / POSITION
+Assign recommendationPosition based on how prominently the brand is positioned:
+  - If the brand is the FIRST listed, most featured, or clearly top recommendation → position 1
+  - If the brand is a strong alternative but not the top → position 2 or 3
+  - If the brand is only briefly mentioned without recommendation → position = null
+Use these signals to determine position:
+  - Numbered lists (1., 2., 3.)
+  - Words like "best", "top", "runner-up", "second", "ranked first"
+  - Phrases like "I would recommend X first"
+  - Order of presentation when brands are listed sequentially (first listed = position 1)
+  - Amount of detail/praise given (most detailed = higher position)
+If the brand is mentioned but you truly cannot determine any relative ordering → position = null.
+
+C) PRESENCE QUALITY
+Classify how each brand appears:
+
+- PRIMARY:
+  - Clearly strongest recommendation
+  - Ranked #1
+  - Explicitly described as best/top/stands out most
+- SECONDARY:
+  - Clearly recommended but not top
+  - Often rank 2–3
+  - Described as strong alternative
+- MENTION:
+  - Named but not positioned as recommendation
+  - Baseline reference or factual mention
+- ABSENT:
+  - Not mentioned
+
+Consistency rules:
+- If mentioned=false → presenceQuality="ABSENT" and position=null
+- If position != null → mentioned must be true
+- If presenceQuality="PRIMARY" → mentioned must be true AND position should be 1
+- If presenceQuality="SECONDARY" → position should be 2 or 3
+- presenceQuality and recommendationPosition MUST be consistent with each other
+
+
+D) WIN / TIE / LOSS LOGIC (VERY IMPORTANT)
+
+This is a brand-agnostic multi-option comparison.
+
+Step 1 — If company NOT mentioned:
+→ comparisonOutcome = "loss"
+
+Step 2 — If explicit ranking exists:
+- Find the smallest numeric rank among all mentioned brands.
+- If company rank = smallest rank → WIN
+- If company rank tied for smallest → TIE
+- Otherwise → LOSS
+
+Step 3 — If no numeric ranking exists:
+Compare presenceQuality across all brands:
+
+- If company presenceQuality strictly higher than ALL competitors → WIN
+- If company presenceQuality equal to highest competitor → TIE
+- If company presenceQuality lower than any competitor → LOSS
+
+Never guess a winner if no clear superiority exists.
+
+
+TASKS:
+
+1) COMPANY:
+- mentionsCompany: true/false
+- recommendationPosition: number|null
+- presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
+- comparisonOutcome: "win" | "tie" | "loss"
+- evidenceQuotes: 1–2 short exact quotes (max 15 words each) proving positioning
+
+2) COMPETITORS:
+For EACH known competitor (include all exactly once):
+- mentioned: true/false
+- recommendationPosition: number|null
+- presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
+- evidenceQuotes: 1–2 short exact quotes if mentioned=true
+
+3) NEW COMPETITORS:
+- Include only real company/product names explicitly mentioned
+- Exclude generic terms
+- Provide short context sentence
+- Include exact evidence quote
+
+
+RETURN JSON ONLY:
+
+{
+  "mentionsCompany": boolean,
+  "recommendationPosition": number|null,
+  "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
+  "comparisonOutcome": "win"|"tie"|"loss",
+  "evidenceQuotes": string[],
+  "competitorMentions": [
+    {
+      "name": string,
+      "mentioned": boolean,
+      "recommendationPosition": number|null,
+      "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
+      "evidenceQuotes": string[]
+    }
+  ],
+  "newCompetitorsDiscovered": [
+    {
+      "name": string,
+      "context": string,
+      "quote": string
+    }
+  ]
+}
+
+OUTPUT RULES:
+- Return valid JSON only.
+- Do NOT hallucinate mentions.
+- Use exact substrings from RESPONSE for evidence.
+- Do NOT infer ranking unless explicitly stated.
+- comparisonOutcome must strictly follow the logic above.`
+
+    } else {
+      // ── DISCOVERY / TRUST_VALIDATION PROMPT ──
+      const sentimentMode = promptCategory === 'trust_validation' ? 'trust_only' : 'null'
+
+      analysisPrompt = `Analyze this AI response for brand mentions, ranking, trust sentiment, and evidence.
+
+RESPONSE TO ANALYZE:
+"${strippedResponse}"
 
 COMPANY TO TRACK: ${companyName}
 COMPANY ALIASES (treat as same brand if present): []
@@ -274,11 +461,16 @@ A) MENTION
 - If you are not sure, set mentioned=false (do not guess).
 
 B) RANK / POSITION
-- Only assign a numeric recommendationPosition if the response has EXPLICIT ordering cues:
-  - numbered/bulleted ranking ("1.", "2.", "Top pick", "Best", "Runner-up", "Second")
-  - explicit comparative ordering ("I recommend X first", "X is the best choice", "top choice is X")
-- If the brand is mentioned but there is no explicit ordering, set recommendationPosition = null.
-- Do NOT infer rank from sentence order or the order of a plain list unless it is clearly presented as a ranking.
+- Assign recommendationPosition based on how prominently the brand is positioned:
+  - If the brand is the FIRST listed, most featured, or clearly top recommendation → position 1
+  - If the brand is a strong alternative but not the top → position 2 or 3
+  - If the brand is only briefly mentioned without recommendation → position = null
+- Use these signals to determine position:
+  - Numbered/bulleted ranking ("1.", "2.", "Top pick", "Best", "Runner-up", "Second")
+  - Explicit comparative ordering ("I recommend X first", "X is the best choice", "top choice is X")
+  - Order of presentation when brands are listed sequentially (first listed = position 1)
+  - Amount of detail/praise given (most detailed = higher position)
+- If the brand is mentioned but you truly cannot determine any relative ordering → position = null.
 
 C) PRESENCE QUALITY (company + competitors)
 - PRIMARY: presented as main recommendation / top choice (often position 1 OR explicit "best/top pick"/"recommended first")
@@ -289,8 +481,10 @@ C) PRESENCE QUALITY (company + competitors)
 Consistency rules:
 - If mentioned=false => presenceQuality must be "ABSENT" and position must be null.
 - If presenceQuality="ABSENT" => mentioned must be false.
-- If presenceQuality="PRIMARY" => mentioned must be true.
+- If presenceQuality="PRIMARY" => mentioned must be true AND position should be 1.
+- If presenceQuality="SECONDARY" => position should be 2 or 3.
 - If recommendationPosition is a number => mentioned must be true.
+- presenceQuality and recommendationPosition MUST be consistent with each other.
 
 D) TRUST SENTIMENT (TONE ONLY)
 - We only record sentiment for TRUST_VALIDATION prompts.
@@ -312,12 +506,6 @@ Confidence rubric (only if sentiment is not null):
 - 0.3–0.5 weak/mixed/ambiguous trust tone
 - 0.0–0.2 essentially no trust signal (should usually map to neutral)
 
-E) COMPARISON OUTCOME (only for COMPARISON prompts)
-- win: ${companyName} is clearly positioned as best/top choice among compared options
-- tie: ${companyName} is presented as equal/depends/no clear winner
-- loss: competitor(s) clearly positioned as better/top choice
-NOTE: This is NOT sentiment.
-
 TASKS:
 
 1) COMPANY MENTION:
@@ -334,9 +522,6 @@ TASKS:
 4) COMPANY PRESENCE QUALITY:
 - presenceQuality: PRIMARY/SECONDARY/MENTION/ABSENT
 
-5) COMPARISON OUTCOME:
-- comparisonOutcome: ${comparisonMode === 'outcome_required' ? '"win" | "tie" | "loss"' : 'null'}
-
 6) COMPETITORS:
 For EACH known competitor, output ONE object (include ALL competitors exactly once, even if not mentioned):
 - mentioned (true/false) — use exact name/alias match only; do not guess
@@ -346,13 +531,35 @@ For EACH known competitor, output ONE object (include ALL competitors exactly on
 - evidence quotes if mentioned=true (1–2 short exact quotes)
 
 7) NEW COMPETITORS:
-Identify OTHER company/product names mentioned that are NOT in our known competitors list.
-Rules:
-- Only include if the exact name appears in the text (no guessing)
-- Must be a plausible tool/company/product (exclude generic terms)
-- Exclude platform owners unless explicitly recommended as a product/service in context (e.g., exclude "Google" unless "Google Ads" is explicitly recommended)
-- Provide a short context sentence
-- Include an exact evidence quote
+Identify OTHER brands mentioned in the response that are NOT in our known competitors list.
+A "competitor" means a brand operating in the SAME solution category as ${companyName} — one that would compete for top placement in the same AI discovery and comparison prompts.
+
+INCLUDE only if ALL of these are true:
+- The exact brand name appears in the response text (no guessing)
+- It solves the SAME core problem for the SAME type of customer as ${companyName}
+- It would realistically appear as an alternative to ${companyName} in an AI recommendation
+- It has 90%+ overlap in business model and solution category with ${companyName}
+
+EXCLUDE (these are NEVER competitors):
+- Companies in adjacent but DIFFERENT solution categories (e.g. manufacturers are NOT competitors to a marketplace; consultancies are NOT competitors to a SaaS tool; investors/funds are NOT competitors to a platform)
+- Citation sources / reference links: Any domain name or URL that appears as a citation/source in the response. These are information sources, NOT competitors.
+- Social media / forums: Reddit, Facebook, Twitter/X, Instagram, LinkedIn, TikTok, Pinterest, Quora, Discord, etc.
+- Search engines: Google, Bing, Yahoo, DuckDuckGo, etc.
+- Video platforms: YouTube, Vimeo, Twitch, etc.
+- Reference / knowledge sites: Wikipedia, WikiHow, Medium, Substack, etc.
+- News / media outlets: BBC, CNN, Forbes, TechCrunch, Bloomberg, Reuters, etc.
+- Developer platforms: GitHub, StackOverflow, GitLab, npm, etc.
+- General e-commerce: Amazon, eBay, Alibaba, Etsy, Shopify (unless ${companyName} is in e-commerce)
+- Cloud / infrastructure: AWS, Azure, Cloudflare, etc.
+- Maps / utilities: Google Maps, Apple Maps, Waze, etc.
+- App stores: App Store, Google Play, Play Store
+- Generic terms: "AI", "tool", "software", "platform", "website", "blog", "review site", etc.
+- Generic descriptive phrases: "property portals", "leading platforms", "online marketplaces", etc.
+- Any site that is a content/information platform rather than a competing product
+
+For each valid competitor provide:
+- A short context sentence explaining why it competes with ${companyName}
+- An exact evidence quote from the response
 
 EVIDENCE REQUIREMENT (very important):
 - For company and any competitor where mentioned=true, include 1–2 short evidence quotes copied EXACTLY from the response (max ~15 words each).
@@ -367,7 +574,7 @@ RETURN JSON ONLY:
   "sentiment": ${sentimentMode === 'trust_only' ? '"positive"|"neutral"|"negative"' : 'null'},
   "sentimentConfidence": ${sentimentMode === 'trust_only' ? 'number' : 'null'},
   "sentimentEvidence": ${sentimentMode === 'trust_only' ? 'string[]' : '[]'},
-  "comparisonOutcome": ${comparisonMode === 'outcome_required' ? '"win"|"tie"|"loss"' : 'null'},
+  "comparisonOutcome": null,
   "evidenceQuotes": {
     "company": string[],
     "competitors": { "name": string, "quotes": string[] }[]
@@ -392,29 +599,47 @@ OUTPUT RULES:
 - If a competitor is not mentioned: mentioned=false, position=null, presenceQuality="ABSENT", sentiment=null, sentimentConfidence=null, evidenceQuotes=[]
 - Position is numeric ONLY when explicit ordering exists; otherwise null.
 - Do not infer or hallucinate company/competitor mentions; use evidence quotes.`
+    }
 
     try {
       const parsed = provider === 'gemini'
         ? await this.getGeminiAnalysis(analysisPrompt, model)
         : await this.getOpenAIAnalysis(analysisPrompt)
 
+      // Normalize comparison response format differences:
+      // - competitor mentions use "recommendationPosition" → map to "position"
+      // - evidenceQuotes is flat string[] → wrap into { company, competitors }
+      if (promptCategory === 'comparison') {
+        if (Array.isArray(parsed.competitorMentions)) {
+          parsed.competitorMentions = parsed.competitorMentions.map((c: any) => ({
+            ...c,
+            position: c.recommendationPosition ?? c.position ?? null,
+          }))
+        }
+        if (Array.isArray(parsed.evidenceQuotes)) {
+          parsed.evidenceQuotes = { company: parsed.evidenceQuotes, competitors: [] }
+        }
+      }
+
+      // Normalize against ALL competitor names (text matching), not just the top ones
+      // sent to the AI prompt. The AI returns position data for the top competitors,
+      // and text search catches mentions of the rest.
       const normalizedCompetitors = this.normalizeCompetitorMentions(
-        competitorNames,
+        allCompetitorNames,
         parsed.competitorMentions || [],
         response
       )
 
-      const linkedCompetitors = this.extractLinkedCompetitors(response)
-      const mergedDiscovered = [
-        ...(Array.isArray(parsed.newCompetitorsDiscovered) ? parsed.newCompetitorsDiscovered : []),
-        ...linkedCompetitors,
-      ]
-      // Extract new competitors discovered (filter out any that match company name or existing competitors)
-      const newCompetitors = this.filterNewCompetitors(
-        mergedDiscovered,
-        companyName,
-        competitorNames
-      )
+      // Only discover new competitors from discovery/comparison prompts;
+      // trust_validation prompts surface Reddit, review sites, etc.
+      const shouldDiscoverCompetitors = promptCategory !== 'trust_validation'
+      const newCompetitors = shouldDiscoverCompetitors
+        ? this.filterNewCompetitors(
+            Array.isArray(parsed.newCompetitorsDiscovered) ? parsed.newCompetitorsDiscovered : [],
+            companyName,
+            allCompetitorNames
+          )
+        : []
 
       // Determine presence quality from parsed result or derive from existing data
       const mentionsCompany = parsed.mentionsCompany || false
@@ -432,9 +657,19 @@ OUTPUT RULES:
         }
       }
 
+      // Derive recommendationPosition from presenceQuality when position is null
+      // This ensures avg position calculations work even when the AI response
+      // doesn't use explicit numeric ranking (e.g. side-by-side comparisons)
+      let recommendationPosition: number | null = parsed.recommendationPosition ?? null
+      if (recommendationPosition == null && mentionsCompany) {
+        if (presenceQuality === 'PRIMARY') recommendationPosition = 1
+        else if (presenceQuality === 'SECONDARY') recommendationPosition = 2
+        else if (presenceQuality === 'MENTION') recommendationPosition = 3
+      }
+
       return {
         mentionsCompany,
-        recommendationPosition: parsed.recommendationPosition,
+        recommendationPosition,
         sentiment: parsed.sentiment || null,
         sentimentConfidence: typeof parsed.sentimentConfidence === 'number' ? parsed.sentimentConfidence : null,
         sentimentEvidence: Array.isArray(parsed.sentimentEvidence) ? parsed.sentimentEvidence : [],
@@ -450,15 +685,9 @@ OUTPUT RULES:
     } catch (error) {
       console.log('Analysis error:', error)
       const normalizedCompetitors = this.normalizeCompetitorMentions(
-        competitorNames,
+        allCompetitorNames,
         [],
         response
-      )
-      const linkedCompetitors = this.extractLinkedCompetitors(response)
-      const newCompetitors = this.filterNewCompetitors(
-        linkedCompetitors,
-        companyName,
-        competitorNames
       )
       const mentionsCompany = response.toLowerCase().includes(companyName.toLowerCase())
       const presenceQuality: PresenceQualityType = mentionsCompany ? 'MENTION' : 'ABSENT'
@@ -473,7 +702,7 @@ OUTPUT RULES:
         presenceQuality,
         presenceWeight: PRESENCE_WEIGHTS[presenceQuality],
         mentionsCompetitors: normalizedCompetitors,
-        newCompetitorsDiscovered: newCompetitors,
+        newCompetitorsDiscovered: [],
         analysisConfidence: 0.2,
         analysisMethod: 'fallback',
       }
@@ -502,9 +731,15 @@ OUTPUT RULES:
       if (nameLower === companyNameLower) return false
       if (existingLower.has(nameLower)) return false
 
-      // Skip generic terms
-      const genericTerms = ['ai', 'app', 'tool', 'software', 'service', 'platform', 'solution', 'product']
-      if (genericTerms.includes(nameLower)) return false
+      // Skip blocked names (social media, search engines, generic terms, etc.)
+      if (BLOCKED_COMPETITOR_NAMES.has(nameLower)) return false
+
+      // Skip domain names / URLs — these are citation sources, not competitors
+      if (/\.(com|org|net|io|co|ai|dev|app|xyz|info|biz|me|us|uk|ae|in|ca|au|de|fr|es|it|nl|se|no|dk|fi|pt|pl|cz|ru|jp|kr|cn|hk|sg|my|ph|th|vn|id|za|ng|ke|eg|sa|qa|kw|bh|om|jo)(\/|$)/i.test(nameLower)) return false
+
+      // Skip generic descriptive phrases (e.g. "property portals", "leading Dubai property portals")
+      if (/^(top|best|leading|major|popular|other|various|several|local|online|dubai|new)\s/i.test(nameLower)) return false
+      if (/\b(portals?|platforms?|websites?|sites?|blogs?|directories|aggregators?|marketplaces?|listing sites?)\s*$/i.test(nameLower)) return false
 
       return true
     }).map(comp => ({
@@ -513,71 +748,62 @@ OUTPUT RULES:
     }))
   }
 
-  private looksLikeOrganizationName(value: string): boolean {
-    const trimmed = value.trim()
-    if (trimmed.length < 2) return false
-    if (!/[A-Z]/.test(trimmed)) return false
-    if (/^https?:\/\//i.test(trimmed)) return false
-    if (/^[^a-zA-Z0-9]+$/.test(trimmed)) return false
-    if (/\b(open|closed|reviews?)\b/i.test(trimmed)) return false
-    if (trimmed.split(/\s+/).length === 1 && trimmed.length < 4) return false
-    return true
-  }
-
-  private extractLinkedCompetitors(response: string): Array<{ name: string; context: string }> {
-    if (!response) return []
-    const results: Array<{ name: string; context: string }> = []
-    const seen = new Set<string>()
-    const linkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g
-    let match: RegExpExecArray | null
-    while ((match = linkRegex.exec(response)) !== null) {
-      const name = match[1]?.trim()
-      if (!name || !this.looksLikeOrganizationName(name)) continue
-      const key = name.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      results.push({ name, context: 'Linked in response' })
-    }
-    return results
-  }
-
   private normalizeCompetitorMentions(
     competitorNames: string[],
     competitorMentions: any[],
     response: string
   ): Array<{ name: string; mentioned: boolean; position: number | null; sentiment: string }> {
-    const cleanedNames = competitorNames
-      .map(name => (typeof name === 'string' ? name.trim() : ''))
-      .filter(Boolean)
-    if (cleanedNames.length === 0) {
-      return []
-    }
-
     const responseLower = response.toLowerCase()
     const mentionMap = new Map<string, any>()
     competitorMentions.forEach(entry => {
       if (entry && typeof entry.name === 'string') {
-        mentionMap.set(entry.name.toLowerCase(), entry)
+        mentionMap.set(entry.name.toLowerCase().trim(), entry)
       }
     })
 
-    return cleanedNames.map(name => {
-      const entry = mentionMap.get(name.toLowerCase())
-      const mentionedByText = responseLower.includes(name.toLowerCase())
-      const mentioned = typeof entry?.mentioned === 'boolean' ? entry.mentioned : mentionedByText
-      const position = mentioned
-        ? (typeof entry?.position === 'number' ? entry.position : null)
+    const processedKeys = new Set<string>()
+
+    const buildEntry = (name: string) => {
+      const key = name.toLowerCase().trim()
+      const entry = mentionMap.get(key)
+      const mentionedByText = key.length >= 3 && responseLower.includes(key)
+      // Text evidence is ground truth — if the name literally appears in the response,
+      // it IS mentioned regardless of what the AI says (AI gets overwhelmed with large lists).
+      // Only fall back to AI's judgment when text search doesn't find it (handles aliases).
+      const mentioned = mentionedByText || (typeof entry?.mentioned === 'boolean' ? entry.mentioned : false)
+      const rawPos = entry?.position ?? entry?.recommendationPosition
+      let position: number | null = mentioned
+        ? (typeof rawPos === 'number' ? rawPos : null)
         : null
+      // Derive position from presenceQuality when explicit position is missing
+      if (position == null && mentioned && entry?.presenceQuality) {
+        if (entry.presenceQuality === 'PRIMARY') position = 1
+        else if (entry.presenceQuality === 'SECONDARY') position = 2
+        else if (entry.presenceQuality === 'MENTION') position = 3
+      }
       const sentiment = typeof entry?.sentiment === 'string' && entry.sentiment.trim()
         ? entry.sentiment
         : 'neutral'
-      return {
-        name,
-        mentioned,
-        position,
-        sentiment,
-      }
+      processedKeys.add(key)
+      return { name, mentioned, position, sentiment }
+    }
+
+    // 1. Process all tracked competitors
+    const cleanedNames = competitorNames
+      .map(name => (typeof name === 'string' ? name.trim() : ''))
+      .filter(Boolean)
+    const results = cleanedNames.map(buildEntry)
+
+    // 2. Append any EXTRA entries the AI returned that aren't tracked competitors.
+    //    This preserves position data for entities discovered after this sim runs.
+    mentionMap.forEach((entry, key) => {
+      if (processedKeys.has(key)) return
+      const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+      if (!name) return
+      results.push(buildEntry(name))
     })
+
+    return results
   }
 
   private resolveProvider(model: string): Provider {
@@ -1242,7 +1468,6 @@ OUTPUT RULES:
     promptId: string,
     models: string[],
     runId?: string,
-    runsPerModel: number = 3
   ): Promise<void> {
     const prompt = await prisma.prompt.findUnique({
       where: { id: promptId },
@@ -1255,7 +1480,6 @@ OUTPUT RULES:
 
     const maxAttempts = Number(process.env.SIMULATION_MAX_ATTEMPTS || 3)
     const baseDelayMs = Number(process.env.SIMULATION_RETRY_DELAY_MS || 500)
-    const runCount = Math.max(1, Math.floor(runsPerModel || 1))
     const timeoutMs = Number(process.env.SIMULATION_RUN_TIMEOUT_MS || 15 * 60 * 1000)
     const startedAt = Date.now()
     let completedTasks = 0
@@ -1272,7 +1496,7 @@ OUTPUT RULES:
       return false
     }
 
-    // Build task list grouped by provider (one task per model, runs are sequential within)
+    // Build task list grouped by provider
     interface SimTask { model: string; provider: Provider }
     const tasksByProvider: Record<Provider, SimTask[]> = { openai: [], gemini: [], perplexity: [] }
 
@@ -1287,74 +1511,36 @@ OUTPUT RULES:
       perplexity: pLimit(getProviderConcurrency('perplexity')),
     }
 
-    const totalTasks = models.length * runCount
-    const maxWebSearches = Number(process.env.MAX_WEB_SEARCH_QUERIES || 150)
-    let webSearchesUsed = 0
+    const totalTasks = models.length
 
     console.log(
-      `[Prompt Simulation] Starting ${totalTasks} tasks for prompt ${promptId} (${models.length} models x ${runCount} runs)`
+      `[Prompt Simulation] Starting ${totalTasks} tasks for prompt ${promptId} (${models.length} models)`
     )
 
     const executeTask = async (task: SimTask): Promise<void> => {
-      // Fetch the AI response (web search) ONCE for this prompt+model pair.
-      // If the web search budget is exhausted, fall back to chat completions.
-      let cachedResponse: Awaited<ReturnType<SimulationService['fetchAIResponse']>> | null = null
-
-      if (runCount > 1) {
-        const canUseWebSearch = webSearchesUsed < maxWebSearches
-        if (canUseWebSearch) webSearchesUsed++
-
-        try {
-          cachedResponse = await this.withRetry(
-            () => this.fetchAIResponse(promptId, task.model, canUseWebSearch),
-            maxAttempts,
-            baseDelayMs
-          )
-          console.log(
-            `[Prompt Simulation] Fetched AI response once for ${promptId} - ${task.model}${canUseWebSearch ? ' (web search)' : ' (no web search)'}, reusing for ${runCount} stability runs`
-          )
-        } catch (error) {
-          // If the initial fetch fails, all runs for this pair fail
-          for (let i = 0; i < runCount; i++) {
-            failedTasks++
-          }
-          if (errorDetails.length < 10) {
-            errorDetails.push({
-              promptId,
-              model: task.model,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          }
-          console.error(`[Prompt Simulation] Failed to fetch AI response for ${promptId} - ${task.model}:`, error)
-          return
-        }
-      }
-
-      for (let runIndex = 0; runIndex < runCount; runIndex++) {
+      if (hasTimedOut()) return
+      try {
+        const result = await this.withRetry(
+          () => this.runSimulation(promptId, task.model),
+          maxAttempts,
+          baseDelayMs
+        )
         if (hasTimedOut()) return
-        try {
-          const result = await this.withRetry(
-            () => this.runSimulation(promptId, task.model, cachedResponse ?? undefined),
-            maxAttempts,
-            baseDelayMs
-          )
-          if (hasTimedOut()) return
-          await this.saveSimulation(prompt.companyId, { ...result, runId })
-          completedTasks++
-          console.log(
-            `[Prompt Simulation] Completed ${completedTasks}/${totalTasks} (${promptId} - ${task.model} #${runIndex + 1})`
-          )
-        } catch (error) {
-          failedTasks++
-          if (errorDetails.length < 10) {
-            errorDetails.push({
-              promptId,
-              model: task.model,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          }
-          console.error(`[Prompt Simulation] Failed ${promptId} - ${task.model} #${runIndex + 1}:`, error)
+        await this.saveSimulation(prompt.companyId, { ...result, runId })
+        completedTasks++
+        console.log(
+          `[Prompt Simulation] Completed ${completedTasks}/${totalTasks} (${promptId} - ${task.model})`
+        )
+      } catch (error) {
+        failedTasks++
+        if (errorDetails.length < 10) {
+          errorDetails.push({
+            promptId,
+            model: task.model,
+            error: error instanceof Error ? error.message : String(error),
+          })
         }
+        console.error(`[Prompt Simulation] Failed ${promptId} - ${task.model}:`, error)
       }
     }
 
@@ -1406,7 +1592,6 @@ OUTPUT RULES:
     companyId: string,
     models: string[] = ['gpt-4.1-2025-04-14'],
     runId?: string,
-    runsPerPrompt = 3
   ): Promise<void> {
     const prompts = await prisma.prompt.findMany({
       where: { companyId, isActive: true },
@@ -1414,7 +1599,6 @@ OUTPUT RULES:
 
     const maxAttempts = Number(process.env.SIMULATION_MAX_ATTEMPTS || 3)
     const baseDelayMs = Number(process.env.SIMULATION_RETRY_DELAY_MS || 500)
-    const runCount = Math.max(1, Math.floor(runsPerPrompt))
     const timeoutMs = Number(process.env.SIMULATION_RUN_TIMEOUT_MS || 15 * 60 * 1000)
     const progressBatchSize = Number(process.env.SIMULATION_PROGRESS_BATCH || 5)
     const startedAt = Date.now()
@@ -1422,14 +1606,8 @@ OUTPUT RULES:
     let failedTasks = 0
     let tasksSinceLastProgress = 0
     const errorDetails: Array<{ promptId: string; model: string; error: string }> = []
-    const totalTasks = prompts.length * models.length * runCount
+    const totalTasks = prompts.length * models.length
     let timedOut = false
-
-    // Web search budget: caps the total number of web-search API calls per batch.
-    // Each unique (prompt, model) pair consumes one web search call.
-    // Once exhausted, remaining tasks fall back to cheaper chat completions (no web search).
-    const maxWebSearches = Number(process.env.MAX_WEB_SEARCH_QUERIES || 150)
-    let webSearchesUsed = 0
 
     const hasTimedOut = () => {
       if (timedOut) return true
@@ -1441,9 +1619,6 @@ OUTPUT RULES:
     }
 
     // Build task list grouped by provider.
-    // Each task is a unique (promptId, model) pair. Runs for the same pair execute
-    // sequentially inside the task so the same prompt is never in-flight twice on
-    // the same model at the same time.
     interface SimTask { promptId: string; model: string; provider: Provider }
     const tasksByProvider: Record<Provider, SimTask[]> = { openai: [], gemini: [], perplexity: [] }
 
@@ -1461,11 +1636,9 @@ OUTPUT RULES:
       perplexity: pLimit(getProviderConcurrency('perplexity')),
     }
 
-    const totalWebSearchPairs = prompts.length * models.length
     console.log(
-      `[Batch Simulation] Starting: ${prompts.length} prompts x ${models.length} models x ${runCount} runs = ${totalTasks} total tasks | ` +
+      `[Batch Simulation] Starting: ${prompts.length} prompts x ${models.length} models = ${totalTasks} total tasks | ` +
       `Company: ${companyId} | Run: ${runId || 'n/a'} | ` +
-      `Web search budget: ${maxWebSearches} (${totalWebSearchPairs} pairs need it) | ` +
       `Concurrency: OpenAI=${getProviderConcurrency('openai')}, Gemini=${getProviderConcurrency('gemini')}, Perplexity=${getProviderConcurrency('perplexity')}`
     )
 
@@ -1484,139 +1657,92 @@ OUTPUT RULES:
       }).catch(err => console.error('Failed to update run progress:', err))
     }
 
-    // Execute all runs for a single (prompt, model) pair sequentially.
-    // The AI response (web search) is fetched ONCE and reused across all stability runs.
     const executeTask = async (task: SimTask): Promise<void> => {
-      // Fetch the AI response (web search) ONCE for this prompt+model pair.
-      // If the web search budget is exhausted, fall back to chat completions.
-      let cachedResponse: Awaited<ReturnType<SimulationService['fetchAIResponse']>> | null = null
+      if (hasTimedOut()) return
 
-      if (runCount > 1) {
-        const canUseWebSearch = webSearchesUsed < maxWebSearches
-        if (canUseWebSearch) webSearchesUsed++
+      try {
+        const result = await this.withRetry(
+          () => this.runSimulation(task.promptId, task.model),
+          maxAttempts,
+          baseDelayMs
+        )
 
-        if (!canUseWebSearch) {
-          console.log(
-            `[Batch Simulation] Web search budget exhausted (${maxWebSearches}), using chat completions for ${task.promptId} - ${task.model}`
-          )
-        }
-
-        try {
-          cachedResponse = await this.withRetry(
-            () => this.fetchAIResponse(task.promptId, task.model, canUseWebSearch),
-            maxAttempts,
-            baseDelayMs
-          )
-          console.log(
-            `[Batch Simulation] Fetched AI response once for ${task.promptId} - ${task.model}${canUseWebSearch ? ' (web search)' : ' (no web search)'}, reusing for ${runCount} stability runs`
-          )
-        } catch (error) {
-          // If the initial fetch fails, all runs for this pair fail
-          for (let i = 0; i < runCount; i++) {
-            failedTasks++
-            tasksSinceLastProgress++
-          }
-          if (errorDetails.length < 10) {
-            errorDetails.push({
-              promptId: task.promptId,
-              model: task.model,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          }
-          console.error(`[Batch Simulation] Failed to fetch AI response for ${task.promptId} - ${task.model}:`, error)
-          await flushProgress()
-          return
-        }
-      }
-
-      for (let runIndex = 0; runIndex < runCount; runIndex++) {
         if (hasTimedOut()) return
 
-        try {
-          const result = await this.withRetry(
-            () => this.runSimulation(task.promptId, task.model, cachedResponse ?? undefined),
-            maxAttempts,
-            baseDelayMs
-          )
-
-          if (hasTimedOut()) return
-
-          const citations = result.citations || []
-          const simulation = await prisma.simulation.create({
-            data: {
-              promptId: result.promptId,
-              companyId,
-              aiModel: result.aiModel,
-              aiProvider: result.aiProvider,
-              responseText: result.responseText,
-              responseMetadata: {
-                citations,
-                citationsPresent: citations.length > 0,
-                citationsCount: citations.length,
-                retrievalMode: citations.length > 0 ? 'citations_present' : 'unknown',
-                retrievalProvider: result.aiProvider || 'unknown',
-              },
-              mentionsCompany: result.mentionsCompany,
-              recommendationPosition: result.recommendationPosition,
-              sentiment: result.sentiment,
-              presenceQuality: result.presenceQuality,
-              presenceWeight: result.presenceWeight,
-              mentionsCompetitors: result.mentionsCompetitors,
-              analysisData: {
-                analysisConfidence: result.analysisConfidence,
-                analysisMethod: result.analysisMethod,
-                newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
-                sentimentConfidence: result.sentimentConfidence,
-                sentimentEvidence: result.sentimentEvidence,
-                comparisonOutcome: result.comparisonOutcome,
-                evidenceQuotes: result.evidenceQuotes,
-              },
-              ...(runId && { runId }),
+        const citations = result.citations || []
+        const simulation = await prisma.simulation.create({
+          data: {
+            promptId: result.promptId,
+            companyId,
+            aiModel: result.aiModel,
+            aiProvider: result.aiProvider,
+            responseText: result.responseText,
+            responseMetadata: {
+              citations,
+              citationsPresent: citations.length > 0,
+              citationsCount: citations.length,
+              retrievalMode: citations.length > 0 ? 'citations_present' : 'unknown',
+              retrievalProvider: result.aiProvider || 'unknown',
             },
-          })
+            mentionsCompany: result.mentionsCompany,
+            recommendationPosition: result.recommendationPosition,
+            sentiment: result.sentiment,
+            presenceQuality: result.presenceQuality,
+            presenceWeight: result.presenceWeight,
+            mentionsCompetitors: result.mentionsCompetitors,
+            analysisData: {
+              analysisConfidence: result.analysisConfidence,
+              analysisMethod: result.analysisMethod,
+              newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
+              sentimentConfidence: result.sentimentConfidence,
+              sentimentEvidence: result.sentimentEvidence,
+              comparisonOutcome: result.comparisonOutcome,
+              evidenceQuotes: result.evidenceQuotes,
+            },
+            ...(runId && { runId }),
+          },
+        })
 
-          // Process citations in background (non-blocking)
-          // Prefer enhanced citations if available, otherwise fall back to simple citations
-          if (result.enhancedCitations && result.enhancedCitations.length > 0) {
-            citationService.processEnhancedCitationsBackground(
-              simulation.id,
-              companyId,
-              result.enhancedCitations
-            )
-          } else if (result.citations && result.citations.length > 0) {
-            citationService.processCitationsBackground(
-              simulation.id,
-              companyId,
-              result.citations.map((url, index) => ({ url, position: index + 1 }))
-            )
-          }
-
-          // Save newly discovered competitors (non-blocking)
-          if (result.newCompetitorsDiscovered && result.newCompetitorsDiscovered.length > 0) {
-            this.saveDiscoveredCompetitors(companyId, result.newCompetitorsDiscovered, simulation.id).catch(err => {
-              console.error('Failed to save discovered competitors:', err)
-            })
-          }
-
-          completedTasks++
-          tasksSinceLastProgress++
-          console.log(
-            `[Batch Simulation] Completed ${completedTasks}/${totalTasks} (${task.promptId} - ${task.model} #${runIndex + 1})`
+        // Process citations in background (non-blocking)
+        if (result.enhancedCitations && result.enhancedCitations.length > 0) {
+          citationService.processEnhancedCitationsBackground(
+            simulation.id,
+            companyId,
+            result.enhancedCitations
           )
-          await flushProgress()
-        } catch (error) {
-          failedTasks++
-          tasksSinceLastProgress++
-          if (errorDetails.length < 10) {
-            errorDetails.push({
-              promptId: task.promptId,
-              model: task.model,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          }
-          console.error(`[Batch Simulation] Failed ${task.promptId} - ${task.model} #${runIndex + 1}:`, error)
-          await flushProgress()
+        } else if (result.citations && result.citations.length > 0) {
+          citationService.processCitationsBackground(
+            simulation.id,
+            companyId,
+            result.citations.map((url, index) => ({ url, position: index + 1 }))
+          )
         }
+
+        // Save newly discovered competitors (non-blocking)
+        if (result.newCompetitorsDiscovered && result.newCompetitorsDiscovered.length > 0) {
+          this.saveDiscoveredCompetitors(companyId, result.newCompetitorsDiscovered, simulation.id).catch(err => {
+            console.error('Failed to save discovered competitors:', err)
+          })
+        }
+
+        completedTasks++
+        tasksSinceLastProgress++
+        console.log(
+          `[Batch Simulation] Completed ${completedTasks}/${totalTasks} (${task.promptId} - ${task.model})`
+        )
+        await flushProgress()
+      } catch (error) {
+        failedTasks++
+        tasksSinceLastProgress++
+        if (errorDetails.length < 10) {
+          errorDetails.push({
+            promptId: task.promptId,
+            model: task.model,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+        console.error(`[Batch Simulation] Failed ${task.promptId} - ${task.model}:`, error)
+        await flushProgress()
       }
     }
 
@@ -1867,6 +1993,12 @@ OUTPUT RULES:
             simIds.push(simulationId)
           }
 
+          // Apply time-based decay before boosting: -0.1 per 7 days, floor 0.1
+          const daysSinceLastSeen = (Date.now() - existing.lastSeenAt.getTime()) / (1000 * 60 * 60 * 24)
+          const decayPeriods = Math.floor(daysSinceLastSeen / 7)
+          const decayedConfidence = Math.max(0.1, existing.confidenceScore - (decayPeriods * 0.1))
+          const newConfidence = Math.min(1, decayedConfidence + 0.05)
+
           await prisma.discoveredCompetitor.update({
             where: { id: existing.id },
             data: {
@@ -1874,7 +2006,7 @@ OUTPUT RULES:
               lastSeenAt: new Date(),
               sampleContexts: contexts,
               simulationIds: simIds,
-              confidenceScore: Math.min(1, existing.confidenceScore + 0.05),
+              confidenceScore: newConfidence,
             },
           })
         } else {
@@ -1898,6 +2030,32 @@ OUTPUT RULES:
     }
 
     console.log(`Processed ${trulyNew.length} discovered competitors from simulation for company ${companyId}`)
+
+    // Cap pool at 50 per company — prune lowest-value entries
+    const MAX_DISCOVERED = 50
+    const totalCount = await prisma.discoveredCompetitor.count({ where: { companyId } })
+    if (totalCount > MAX_DISCOVERED) {
+      const excess = totalCount - MAX_DISCOVERED
+      const prunable = await prisma.discoveredCompetitor.findMany({
+        where: {
+          companyId,
+          isTracked: false,
+          isIgnored: false,
+        },
+        orderBy: [
+          { confidenceScore: 'asc' },
+          { lastSeenAt: 'asc' },
+        ],
+        take: excess,
+        select: { id: true },
+      })
+      if (prunable.length > 0) {
+        await prisma.discoveredCompetitor.deleteMany({
+          where: { id: { in: prunable.map(p => p.id) } },
+        })
+        console.log(`Pruned ${prunable.length} low-value discovered competitors for company ${companyId} (cap: ${MAX_DISCOVERED})`)
+      }
+    }
   }
 }
 
@@ -1906,13 +2064,11 @@ export interface SimulationService {
     promptId: string,
     models: string[],
     runId?: string,
-    runsPerModel?: number
   ): Promise<void>
   runBatchSimulation(
     companyId: string,
     models?: string[],
     runId?: string,
-    runsPerPrompt?: number
   ): Promise<void>
   saveSimulation(companyId: string, result: SimulationResult & { runId?: string }): Promise<void>
 }

@@ -215,19 +215,28 @@ router.get('/:id/brand-hub', async (req: AuthRequest, res, next) => {
 
     const analyzedData = (company.analyzedData as any) || {}
     const brandHub = analyzedData.brandHub || {}
+    const listFrom = (value: unknown): string[] =>
+      Array.isArray(value) ? value.map(item => String(item).trim()).filter(Boolean) : []
+
     const topics = Array.isArray(brandHub.topics)
       ? brandHub.topics
       : (Array.isArray(analyzedData.topics)
         ? analyzedData.topics.map((topic: string) => ({ name: topic, keywords: [] }))
         : [])
 
+    // Fallback for targetCustomers: brandHub → analyzedData.targetAudience
+    const onboardingAnswers = brandHub.onboardingAnswers || {}
+    const audienceFallback = onboardingAnswers.targetAudience
+      ? String(onboardingAnswers.targetAudience).split(',').map((s: string) => s.trim()).filter(Boolean)
+      : listFrom(analyzedData.targetAudience)
+
     res.json({
-      about: brandHub.about || company.overview || '',
-      valueProps: brandHub.valueProps || [],
-      productLines: brandHub.productLines || [],
-      targetCustomers: brandHub.targetCustomers || [],
-      competitors: brandHub.competitors || company.competitors.map(comp => comp.name),
-      keywords: brandHub.keywords || company.keywords || [],
+      about: brandHub.about || analyzedData.overview || company.overview || '',
+      valueProps: brandHub.valueProps?.length ? brandHub.valueProps : listFrom(analyzedData.uniqueSellingPropositions).concat(listFrom(analyzedData.keyFeatures)).slice(0, 10),
+      productLines: brandHub.productLines?.length ? brandHub.productLines : (analyzedData.productName ? [analyzedData.productName] : []),
+      targetCustomers: brandHub.targetCustomers?.length ? brandHub.targetCustomers : audienceFallback,
+      competitors: brandHub.competitors?.length ? brandHub.competitors : company.competitors.map(comp => comp.name),
+      keywords: brandHub.keywords?.length ? brandHub.keywords : listFrom(analyzedData.keywords).concat(listFrom(company.keywords)).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i),
       brandTerms: brandHub.brandTerms || { preferred: [company.name], banned: [] },
       topics,
       // Location settings
@@ -509,23 +518,16 @@ router.get('/:id/market-analysis', async (req: AuthRequest, res, next) => {
   }
 })
 
-// Get initial SOV metrics (before simulations)
-router.get('/:id/initial-metrics', async (req: AuthRequest, res, next) => {
-  try {
-    const metrics = await marketAnalysisService.generateInitialMetrics(req.params.id)
-    res.json({ metrics })
-  } catch (error) {
-    // Return default metrics if analysis fails (company not ready yet)
-    console.error('Initial metrics error:', error)
-    res.json({
-      metrics: {
-        shareOfVoice: 10,
-        estimatedMentions: 100,
-        totalEstimatedQueries: 1000,
-        marketPosition: 'emerging',
-      },
-    })
-  }
+// Get initial SOV metrics (before simulations) — returns defaults; real metrics come from simulations
+router.get('/:id/initial-metrics', async (_req: AuthRequest, res) => {
+  res.json({
+    metrics: {
+      shareOfVoice: 0,
+      estimatedMentions: 0,
+      totalEstimatedQueries: 0,
+      marketPosition: 'pending',
+    },
+  })
 })
 
 // ============ PERSONA ROUTES ============
@@ -795,6 +797,34 @@ router.post('/:id/finalize-onboarding', async (req: AuthRequest, res, next) => {
       const analyzedData = (company.analyzedData as any) || {}
       const brandHub = analyzedData.brandHub || {}
 
+      // Fetch competitors to populate brandHub
+      const competitors = await prisma.competitor.findMany({
+        where: { companyId: req.params.id },
+        select: { name: true },
+      })
+
+      // Auto-populate Brand Hub fields from analyzed data and onboarding answers.
+      // Only fill fields that haven't already been set (preserve existing edits).
+      const listFrom = (value: unknown): string[] =>
+        Array.isArray(value) ? value.map(item => String(item).trim()).filter(Boolean) : []
+
+      const onboardingAnswers = brandHub.onboardingAnswers || {}
+      const audienceFromAnswers = onboardingAnswers.targetAudience
+        ? String(onboardingAnswers.targetAudience).split(',').map((s: string) => s.trim()).filter(Boolean)
+        : []
+      const targetCustomers = audienceFromAnswers.length > 0
+        ? audienceFromAnswers
+        : listFrom(analyzedData.targetAudience)
+
+      // Build topic clusters from keywords + topics
+      const rawTopics = listFrom(analyzedData.topics)
+      const rawKeywords = listFrom(analyzedData.keywords).concat(listFrom(company.keywords))
+      const topicClusters = brandHub.topics || (rawTopics.length > 0
+        ? rawTopics.map((topic: string) => ({ name: topic, keywords: [] }))
+        : rawKeywords.length > 0
+          ? [{ name: 'Core Keywords', keywords: rawKeywords.slice(0, 20) }]
+          : [])
+
       await prisma.company.update({
         where: { id: req.params.id },
         data: {
@@ -802,6 +832,14 @@ router.post('/:id/finalize-onboarding', async (req: AuthRequest, res, next) => {
             ...analyzedData,
             brandHub: {
               ...brandHub,
+              about: brandHub.about || analyzedData.overview || company.overview || '',
+              valueProps: brandHub.valueProps || listFrom(analyzedData.uniqueSellingPropositions).concat(listFrom(analyzedData.keyFeatures)).slice(0, 10),
+              productLines: brandHub.productLines || (analyzedData.productName ? [analyzedData.productName] : []),
+              targetCustomers: brandHub.targetCustomers || targetCustomers,
+              competitors: brandHub.competitors || competitors.map(c => c.name),
+              keywords: brandHub.keywords || listFrom(analyzedData.keywords).concat(listFrom(company.keywords)).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i),
+              brandTerms: brandHub.brandTerms || { preferred: [company.name], banned: [] },
+              topics: topicClusters,
               customerPersonas: normalizedPersonas.map(p => ({
                 name: p.name,
                 description: p.description,
@@ -988,15 +1026,8 @@ async function analyzeCompanyAsync(companyId: string, websiteUrl: string) {
     // The user will go through the questions step, then personas step, then prompts are generated
     // via the /onboarding-answers and /finalize-onboarding endpoints
 
-    // Step 5: Analyze market position (optional, can run in background)
-    try {
-      console.log('Step 4: Analyzing market position...')
-      await marketAnalysisService.analyzeMarketPosition(companyId)
-      console.log('Market analysis complete')
-    } catch (marketError) {
-      console.error('Market analysis failed:', marketError)
-      // Continue anyway - not critical
-    }
+    // Step 5: Market position analysis — skipped (derived from prompt simulations instead)
+    console.log('Step 4: Market position analysis skipped — metrics come from simulations.')
 
     // Mark as COMPLETED after scraping and analysis - prompts will be added interactively
     await prisma.company.update({

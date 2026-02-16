@@ -15,7 +15,7 @@ interface CompanyOnboardingProps {
 
 interface OnboardingAnswers {
   targetCustomer: string
-  targetAudience: string
+  targetAudience: string[]
   useCases: string
   geoFocus: string
   competitors: string
@@ -238,14 +238,13 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
   // New state for questions and personas
   const [answers, setAnswers] = useState<OnboardingAnswers>({
     targetCustomer: '',
-    targetAudience: '',
+    targetAudience: [],
     useCases: '',
     geoFocus: '',
     competitors: '',
     targetRegions: ['GLOBAL'],
     targetLocations: [],
   })
-  const [runsPerPrompt, setRunsPerPrompt] = useState(3)
   const [personas, setPersonas] = useState<Persona[]>([])
   const [generatingPersonas, setGeneratingPersonas] = useState(false)
   const [generatingPrompts, setGeneratingPrompts] = useState(false)
@@ -316,10 +315,6 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
           clearInterval(interval)
           setLoading(false)
           setCompanyName(company.name || '')
-          const savedRuns = Number(company?.analyzedData?.brandHub?.promptSettings?.runsPerPrompt)
-          if (Number.isFinite(savedRuns) && savedRuns > 0) {
-            setRunsPerPrompt(Math.min(10, Math.floor(savedRuns)))
-          }
 
           // Pre-fill answers from analyzed data if available
           const analyzed = company.analyzedData || {}
@@ -332,7 +327,7 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
           const existingLocations = analyzed.brandHub?.onboardingAnswers?.targetLocations || inferredLocations
           setAnswers({
             targetCustomer: company.targetCustomer || analyzed.brandHub?.onboardingAnswers?.targetCustomer || '',
-            targetAudience: analyzed.targetAudience?.join(', ') || '',
+            targetAudience: Array.isArray(analyzed.targetAudience) ? analyzed.targetAudience : [],
             useCases: analyzed.painPoints?.join(', ') || '',
             geoFocus: analyzed.brandHub?.locationSettings?.primaryLocations?.join(', ') || '',
             competitors: company.competitors?.map((c: any) => c.name).join(', ') || '',
@@ -388,7 +383,10 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     try {
       // Save answers to brand hub and generate personas
       const response = await api.post(`/companies/${companyId}/onboarding-answers`, {
-        answers,
+        answers: {
+          ...answers,
+          targetAudience: answers.targetAudience.join(', '),
+        },
       })
 
       // Get generated personas
@@ -435,9 +433,21 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     })
   }
 
-  // Add a new persona
+  // Add persona modal state
+  const [showAddPersona, setShowAddPersona] = useState(false)
+  const [newPersona, setNewPersona] = useState<Persona>({ name: '', description: '' })
+
   const addPersona = () => {
-    setPersonas(prev => [...prev, { name: '', description: '' }])
+    setNewPersona({ name: '', description: '' })
+    setShowAddPersona(true)
+  }
+
+  const confirmAddPersona = () => {
+    if (newPersona.name.trim()) {
+      setPersonas(prev => [...prev, { name: newPersona.name.trim(), description: newPersona.description.trim() }])
+      setShowAddPersona(false)
+      setNewPersona({ name: '', description: '' })
+    }
   }
 
   // Remove a persona
@@ -485,7 +495,6 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     try {
       await api.put(`/prompts/company/${companyId}/selection`, {
         promptIds: selectedPromptIds,
-        runsPerPrompt,
       })
       router.push(onCompleteHref)
     } catch (err: any) {
@@ -493,13 +502,6 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     } finally {
       setSavingSelection(false)
     }
-  }
-
-  const handleRunsPerPromptChange = (value: string) => {
-    const next = Number(value)
-    if (!Number.isFinite(next)) return
-    const clamped = Math.min(10, Math.max(1, Math.floor(next)))
-    setRunsPerPrompt(clamped)
   }
 
   const filteredPrompts = prompts.filter((prompt) =>
@@ -550,6 +552,9 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
     setSelectedPromptIds(selected)
   }
 
+  // Editable prompt context — initialized from analyzed data, user can override
+  const [contextEdits, setContextEdits] = useState<Record<string, string | string[]>>({})
+
   const promptContext = useMemo(() => {
     if (!companyProfile) return null
     const analyzedData = companyProfile.analyzedData || {}
@@ -579,20 +584,25 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
       .map(value => value.trim())
       .filter(Boolean)
 
+    // Apply any user edits on top of defaults
     return {
-      brandName,
-      productName,
-      industry,
-      overview,
-      targetUsers,
-      keyFeatures,
-      painPoints,
+      brandName: (contextEdits.brandName as string) ?? brandName,
+      productName: (contextEdits.productName as string) ?? productName,
+      industry: (contextEdits.industry as string) ?? industry,
+      overview: (contextEdits.overview as string) ?? overview,
+      targetUsers: (contextEdits.targetUsers as string[]) ?? targetUsers,
+      keyFeatures: (contextEdits.keyFeatures as string[]) ?? keyFeatures,
+      painPoints: (contextEdits.painPoints as string[]) ?? painPoints,
       isLocationBased,
       locations,
-      topics,
-      competitors: Array.from(new Set(competitors)),
+      topics: (contextEdits.topics as string[]) ?? topics,
+      competitors: Array.from(new Set((contextEdits.competitors as string[]) ?? competitors)),
     }
-  }, [companyProfile])
+  }, [companyProfile, contextEdits])
+
+  const updateContextField = (field: string, value: string | string[]) => {
+    setContextEdits(prev => ({ ...prev, [field]: value }))
+  }
 
   const websiteDisplay = websiteUrl
     ? websiteUrl.replace(/^https?:\/\//, '').replace(/\/$/, '')
@@ -612,6 +622,54 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
             {item}
           </span>
         ))}
+      </div>
+    )
+  }
+
+  const renderEditableChips = (items: string[], field: string, emptyLabel: string) => {
+    const removeItem = (idx: number) => {
+      updateContextField(field, items.filter((_, i) => i !== idx))
+    }
+    const addItem = (value: string) => {
+      const trimmed = value.trim()
+      if (trimmed && !items.includes(trimmed)) {
+        updateContextField(field, [...items, trimmed])
+      }
+    }
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {items.map((item, idx) => (
+          <span key={`${item}-${idx}`} className="inline-flex items-center gap-1 px-2 py-0.5 text-xs rounded-full bg-slate-100 text-slate-600 group">
+            {item}
+            <button
+              type="button"
+              onClick={() => removeItem(idx)}
+              className="w-3.5 h-3.5 rounded-full flex items-center justify-center text-slate-300 hover:text-rose-500 hover:bg-rose-50 transition-colors"
+            >
+              <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </span>
+        ))}
+        <input
+          type="text"
+          placeholder={items.length === 0 ? emptyLabel : '+ Add'}
+          className="text-xs bg-transparent outline-none text-slate-500 placeholder:text-slate-300 w-20 py-0.5"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ',') {
+              e.preventDefault()
+              addItem(e.currentTarget.value)
+              e.currentTarget.value = ''
+            }
+          }}
+          onBlur={(e) => {
+            if (e.currentTarget.value.trim()) {
+              addItem(e.currentTarget.value)
+              e.currentTarget.value = ''
+            }
+          }}
+        />
       </div>
     )
   }
@@ -861,31 +919,13 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
 
                     <div className="space-y-4">
                       <div className="space-y-2">
-                        <Label htmlFor="targetCustomer" className="text-slate-700">
-                          Who is your primary buyer or decision maker? <span className="text-slate-400 font-normal">(optional)</span>
-                        </Label>
-                        <Input
-                          id="targetCustomer"
-                          placeholder="e.g., SMB SaaS founders, Enterprise CTOs, E-commerce store owners"
-                          value={answers.targetCustomer}
-                          onChange={(e) => setAnswers(prev => ({ ...prev, targetCustomer: e.target.value }))}
-                          className="border-slate-200 bg-white text-slate-900 placeholder:text-slate-400"
-                        />
-                        <p className="text-xs text-slate-500">
-                          This helps us tailor AI prompts to match how your customers search.
-                        </p>
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="targetAudience" className="text-slate-700">
+                        <Label className="text-slate-700">
                           Which audiences should we include?
                         </Label>
-                        <Input
-                          id="targetAudience"
-                          placeholder="e.g., Small business owners, Marketing managers, Parents with young kids"
-                          value={answers.targetAudience}
-                          onChange={(e) => setAnswers(prev => ({ ...prev, targetAudience: e.target.value }))}
-                          className="border-slate-200 bg-white text-slate-900 placeholder:text-slate-400"
+                        <AudienceTagInput
+                          values={answers.targetAudience}
+                          onChange={(audiences) => setAnswers(prev => ({ ...prev, targetAudience: audiences }))}
+                          placeholder="Type an audience and press Enter"
                         />
                       </div>
 
@@ -908,16 +948,17 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                       />
 
                       <LocationTagInput
-                        label="City-level drilldown"
-                        helper="Add cities or neighborhoods to unlock city-level prompts and local ranking views."
-                        placeholder="Add a city or neighborhood (e.g., San Francisco, London, Toronto)"
+                        label="Specific cities or neighborhoods"
+                        helper="Optionally add cities to get location-specific rankings and prompts."
+                        placeholder="e.g., San Francisco, London, Toronto"
                         value={answers.targetLocations}
                         onChange={(locations) => setAnswers(prev => ({ ...prev, targetLocations: locations }))}
                       />
 
                       <div className="space-y-2">
                         <Label htmlFor="competitors" className="text-slate-700">
-                          Who are your main competitors?
+                          Who are your main competitors? (optional)
+                          
                         </Label>
                         <Input
                           id="competitors"
@@ -961,19 +1002,22 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                       We've created customer personas based on your input. You can edit or add more.
                     </p>
 
-                    <div className="space-y-3 max-h-80 overflow-y-auto">
+                    <div className="space-y-4 max-h-[420px] overflow-y-auto pr-1">
                       {personas.map((persona, index) => (
-                        <div key={index} className="p-3 border border-slate-200 rounded-lg space-y-2 bg-slate-50/50">
-                          <div className="flex items-center gap-2">
+                        <div key={index} className="p-4 border border-slate-200 rounded-xl bg-white shadow-sm space-y-3">
+                          <div className="flex items-center gap-3">
+                            <div className="flex items-center justify-center w-8 h-8 rounded-full bg-slate-100 text-sm font-semibold text-slate-500 shrink-0">
+                              {index + 1}
+                            </div>
                             <Input
                               placeholder="Persona name (e.g., Busy Parent)"
                               value={persona.name}
                               onChange={(e) => updatePersona(index, 'name', e.target.value)}
-                              className="flex-1 border-slate-200 bg-white text-slate-900 font-medium"
+                              className="flex-1 border-slate-200 bg-slate-50 text-slate-900 font-semibold text-base h-10"
                             />
                             <button
                               onClick={() => removePersona(index)}
-                              className="p-2 text-slate-400 hover:text-rose-500 transition-colors"
+                              className="p-2 text-slate-300 hover:text-rose-500 transition-colors rounded-lg hover:bg-rose-50"
                               title="Remove persona"
                             >
                               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -985,8 +1029,8 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                             placeholder="Describe this persona's needs, goals, and challenges..."
                             value={persona.description}
                             onChange={(e) => updatePersona(index, 'description', e.target.value)}
-                            rows={2}
-                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md bg-white text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-300"
+                            rows={4}
+                            className="w-full px-3 py-2.5 text-sm leading-relaxed border border-slate-200 rounded-lg bg-slate-50 text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-300 focus:bg-white transition-colors resize-y min-h-[80px]"
                           />
                         </div>
                       ))}
@@ -994,72 +1038,146 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
 
                     <button
                       onClick={addPersona}
-                      className="w-full py-2 border-2 border-dashed border-slate-200 rounded-lg text-sm text-slate-500 hover:border-slate-300 hover:text-slate-600 transition-colors"
+                      className="w-full py-2.5 border-2 border-dashed border-slate-200 rounded-lg text-sm text-slate-500 hover:border-slate-300 hover:text-slate-600 transition-colors"
                     >
                       + Add another persona
                     </button>
 
+                    {showAddPersona && (
+                      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm">
+                        <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md mx-4 p-6 space-y-4">
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-base font-semibold text-slate-800">Add new persona</h3>
+                            <button
+                              onClick={() => setShowAddPersona(false)}
+                              className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
+                            >
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                            </button>
+                          </div>
+                          <div className="space-y-3">
+                            <div>
+                              <label className="text-xs font-medium text-slate-500 uppercase tracking-wide">Name</label>
+                              <Input
+                                autoFocus
+                                placeholder="e.g., Budget-conscious first-time buyer"
+                                value={newPersona.name}
+                                onChange={(e) => setNewPersona(prev => ({ ...prev, name: e.target.value }))}
+                                className="mt-1.5 border-slate-200 bg-slate-50 text-slate-900 font-medium"
+                                onKeyDown={(e) => { if (e.key === 'Enter') confirmAddPersona() }}
+                              />
+                            </div>
+                            <div>
+                              <label className="text-xs font-medium text-slate-500 uppercase tracking-wide">Description</label>
+                              <textarea
+                                placeholder="Describe this persona's needs, goals, and challenges..."
+                                value={newPersona.description}
+                                onChange={(e) => setNewPersona(prev => ({ ...prev, description: e.target.value }))}
+                                rows={4}
+                                className="mt-1.5 w-full px-3 py-2.5 text-sm leading-relaxed border border-slate-200 rounded-lg bg-slate-50 text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-300 focus:bg-white transition-colors resize-y min-h-[100px]"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex gap-3 pt-2">
+                            <Button
+                              variant="outline"
+                              onClick={() => setShowAddPersona(false)}
+                              className="flex-1 border-slate-200"
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              onClick={confirmAddPersona}
+                              disabled={!newPersona.name.trim()}
+                              className="flex-1 bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
+                            >
+                              Add Persona
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     {promptContext && (
-                      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+                      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-5">
                         <div className="flex items-center justify-between">
-                          <p className="text-xs uppercase tracking-wide text-slate-400">Prompt context preview</p>
-                          <span className="text-xs text-slate-400">Used before generating prompts</span>
+                          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Prompt context</p>
+                          <span className="text-xs text-slate-400">Click any field to edit</span>
                         </div>
 
-                        <div className="grid gap-3 text-sm text-slate-700">
+                        <div className="grid gap-4 text-sm text-slate-700">
                           <div>
-                            <p className="text-xs uppercase tracking-wide text-slate-400">Brand</p>
-                            <p className="mt-1">{promptContext.brandName}</p>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Brand</label>
+                            <input
+                              type="text"
+                              value={promptContext.brandName}
+                              onChange={(e) => updateContextField('brandName', e.target.value)}
+                              className="mt-1 w-full text-sm font-medium text-slate-800 bg-transparent border-b border-transparent hover:border-slate-200 focus:border-slate-400 focus:outline-none py-0.5 transition-colors"
+                            />
                           </div>
-                          {promptContext.productName && (
-                            <div>
-                              <p className="text-xs uppercase tracking-wide text-slate-400">Product / service</p>
-                              <p className="mt-1">{promptContext.productName}</p>
-                            </div>
-                          )}
-                          {promptContext.industry && (
-                            <div>
-                              <p className="text-xs uppercase tracking-wide text-slate-400">Industry</p>
-                              <p className="mt-1">{promptContext.industry}</p>
-                            </div>
-                          )}
-                          {promptContext.overview && (
-                            <div>
-                              <p className="text-xs uppercase tracking-wide text-slate-400">Overview</p>
-                              <p className="mt-1 text-sm text-slate-600">{promptContext.overview}</p>
-                            </div>
-                          )}
+                          <div>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Product / service</label>
+                            <input
+                              type="text"
+                              value={promptContext.productName}
+                              onChange={(e) => updateContextField('productName', e.target.value)}
+                              placeholder="e.g., Property listing portal"
+                              className="mt-1 w-full text-sm text-slate-700 bg-transparent border-b border-transparent hover:border-slate-200 focus:border-slate-400 focus:outline-none py-0.5 placeholder:text-slate-300 transition-colors"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Industry</label>
+                            <input
+                              type="text"
+                              value={promptContext.industry}
+                              onChange={(e) => updateContextField('industry', e.target.value)}
+                              placeholder="e.g., Real Estate Technology"
+                              className="mt-1 w-full text-sm text-slate-700 bg-transparent border-b border-transparent hover:border-slate-200 focus:border-slate-400 focus:outline-none py-0.5 placeholder:text-slate-300 transition-colors"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Overview</label>
+                            <textarea
+                              value={promptContext.overview}
+                              onChange={(e) => updateContextField('overview', e.target.value)}
+                              rows={4}
+                              placeholder="Brief description of the company..."
+                              className="mt-1.5 w-full text-sm text-slate-600 bg-slate-50 border border-slate-200 rounded-lg py-2.5 px-3 placeholder:text-slate-300 transition-colors resize-y min-h-[90px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-slate-300 focus:bg-white"
+                            />
+                          </div>
                         </div>
 
-                        <div className="space-y-3">
+                        <div className="border-t border-slate-100 pt-4 space-y-4">
                           <div>
-                            <p className="text-xs uppercase tracking-wide text-slate-400">Target users</p>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Target users</label>
                             <div className="mt-2">
-                              {renderChips(promptContext.targetUsers, 'No target users found')}
+                              {renderEditableChips(promptContext.targetUsers, 'targetUsers', 'Add target user...')}
                             </div>
                           </div>
                           <div>
-                            <p className="text-xs uppercase tracking-wide text-slate-400">Key capabilities</p>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Key capabilities</label>
                             <div className="mt-2">
-                              {renderChips(promptContext.keyFeatures, 'No key capabilities found')}
+                              {renderEditableChips(promptContext.keyFeatures, 'keyFeatures', 'Add capability...')}
                             </div>
                           </div>
                           <div>
-                            <p className="text-xs uppercase tracking-wide text-slate-400">Pain points</p>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Pain points</label>
                             <div className="mt-2">
-                              {renderChips(promptContext.painPoints, 'No pain points found')}
+                              {renderEditableChips(promptContext.painPoints, 'painPoints', 'Add pain point...')}
                             </div>
                           </div>
                           <div>
-                            <p className="text-xs uppercase tracking-wide text-slate-400">
-                              Region / service area {promptContext.isLocationBased ? '(required)' : '(not used)'}
-                            </p>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">
+                              Region / service area {promptContext.isLocationBased ? '(location-based)' : '(global)'}
+                            </label>
                             <div className="mt-2">
                               {renderChips(promptContext.locations, 'No region set (global prompts)')}
                             </div>
                           </div>
                           <div>
-                            <p className="text-xs uppercase tracking-wide text-slate-400">Personas included</p>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">Personas included</label>
                             <div className="mt-2">
                               {renderChips(
                                 personas.map(persona => persona.name).filter(Boolean),
@@ -1068,23 +1186,21 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                             </div>
                           </div>
                           <div>
-                            <p className="text-xs uppercase tracking-wide text-slate-400">
+                            <label className="text-xs uppercase tracking-wide text-slate-400">
                               Topic signals ({promptContext.topics.length})
-                            </p>
-                            <div className="mt-2 max-h-24 overflow-y-auto pr-1">
-                              {renderChips(promptContext.topics, 'No topic signals found')}
+                            </label>
+                            <div className="mt-2 max-h-28 overflow-y-auto pr-1">
+                              {renderEditableChips(promptContext.topics, 'topics', 'Add topic...')}
                             </div>
                           </div>
-                          {promptContext.competitors.length > 0 && (
-                            <div>
-                              <p className="text-xs uppercase tracking-wide text-slate-400">
-                                Known competitors (excluded from prompts)
-                              </p>
-                              <div className="mt-2 max-h-20 overflow-y-auto pr-1">
-                                {renderChips(promptContext.competitors, 'No competitors found')}
-                              </div>
+                          <div>
+                            <label className="text-xs uppercase tracking-wide text-slate-400">
+                              Known competitors
+                            </label>
+                            <div className="mt-2 max-h-24 overflow-y-auto pr-1">
+                              {renderEditableChips(promptContext.competitors, 'competitors', 'Add competitor...')}
                             </div>
-                          )}
+                          </div>
                         </div>
                       </div>
                     )}
@@ -1135,34 +1251,6 @@ export function CompanyOnboarding({ backHref, onCompleteHref = '/dashboard' }: C
                       </div>
                     ) : (
                       <>
-                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
-                          <div className="flex items-start justify-between gap-4">
-                            <div>
-                              <p className="text-xs uppercase tracking-wide text-slate-400">
-                                Runs per prompt
-                              </p>
-                              <p className="text-sm text-slate-500 mt-1">
-                                How many times should we run each prompt on each model?
-                              </p>
-                            </div>
-                            <div className="text-xs text-slate-400">1-10 runs</div>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <div className="w-24">
-                              <Input
-                                id="runsPerPrompt"
-                                type="number"
-                                min={1}
-                                max={10}
-                                value={runsPerPrompt}
-                                onChange={(event) => handleRunsPerPromptChange(event.target.value)}
-                                className="border-slate-200 bg-white text-slate-900"
-                              />
-                            </div>
-                            <span className="text-xs text-slate-500">runs per model</span>
-                          </div>
-                        </div>
-
                         <div className="flex items-center justify-between text-sm text-slate-500">
                           <span>{selectedPromptIds.length} of {prompts.length} total selected</span>
                           <div className="flex items-center gap-2">
@@ -1370,11 +1458,7 @@ function RegionAutocomplete({
 
   const removeRegion = useCallback((regionId: string) => {
     const newRegions = selectedRegions.filter(r => r !== regionId)
-    if (newRegions.length === 0) {
-      onChange(['GLOBAL'])
-    } else {
-      onChange(newRegions)
-    }
+    onChange(newRegions)
     inputRef.current?.focus()
   }, [selectedRegions, onChange])
 
@@ -1392,9 +1476,7 @@ function RegionAutocomplete({
       }
     } else if (e.key === 'Backspace' && !query && selectedRegions.length > 0) {
       const last = selectedRegions[selectedRegions.length - 1]
-      if (last !== 'GLOBAL' || selectedRegions.length > 1) {
-        removeRegion(last)
-      }
+      removeRegion(last)
     } else if (e.key === 'Escape') {
       setIsOpen(false)
     }
@@ -1491,6 +1573,103 @@ function RegionAutocomplete({
       <p className="text-xs text-slate-500">
         Type to search countries and regions. Select "Global" for worldwide reach. Add cities below for city-level prompts and rankings.
       </p>
+    </div>
+  )
+}
+
+function AudienceTagInput({
+  values,
+  onChange,
+  placeholder,
+}: {
+  values: string[]
+  onChange: (audiences: string[]) => void
+  placeholder: string
+}) {
+  const [inputValue, setInputValue] = useState('')
+
+  const addAudience = useCallback((rawValue: string) => {
+    const parts = rawValue
+      .split(/[\n,]+/)
+      .map(part => part.trim())
+      .filter(Boolean)
+    if (parts.length === 0) return
+
+    const existing = new Set(values.map(item => item.toLowerCase()))
+    const next = [...values]
+    for (const part of parts) {
+      if (!existing.has(part.toLowerCase())) {
+        existing.add(part.toLowerCase())
+        next.push(part)
+      }
+    }
+    onChange(next)
+  }, [values, onChange])
+
+  const removeAudience = useCallback((index: number) => {
+    onChange(values.filter((_, i) => i !== index))
+  }, [values, onChange])
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault()
+      if (inputValue.trim()) {
+        addAudience(inputValue)
+        setInputValue('')
+      }
+    } else if (e.key === 'Backspace' && !inputValue && values.length > 0) {
+      removeAudience(values.length - 1)
+    }
+  }
+
+  const handleBlur = () => {
+    if (inputValue.trim()) {
+      addAudience(inputValue)
+      setInputValue('')
+    }
+  }
+
+  return (
+    <div>
+      <div
+        className="flex flex-wrap items-center gap-2 min-h-[48px] px-3 py-2 rounded-lg border border-slate-200 bg-white focus-within:border-slate-900 focus-within:ring-1 focus-within:ring-slate-900 transition-all cursor-text"
+        onClick={() => {
+          const input = document.getElementById('audience-input')
+          if (input instanceof HTMLInputElement) input.focus()
+        }}
+      >
+        {values.map((audience, index) => (
+          <span
+            key={`${audience}-${index}`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-sm text-blue-700 font-medium"
+          >
+            {audience}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                removeAudience(index)
+              }}
+              className="ml-0.5 w-4 h-4 rounded-full flex items-center justify-center hover:bg-blue-200 transition-colors text-blue-400 hover:text-blue-600"
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </span>
+        ))}
+        <input
+          id="audience-input"
+          type="text"
+          value={inputValue}
+          onChange={(e) => setInputValue(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onBlur={handleBlur}
+          placeholder={values.length === 0 ? placeholder : 'Add another audience...'}
+          className="flex-1 min-w-[160px] outline-none bg-transparent text-sm text-slate-700 placeholder:text-slate-400"
+        />
+      </div>
+      <p className="text-xs text-slate-500 mt-1.5">Press Enter or comma to add. Backspace to remove the last one.</p>
     </div>
   )
 }

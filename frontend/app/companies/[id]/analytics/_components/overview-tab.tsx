@@ -63,15 +63,6 @@ export function OverviewTab({ companyId, summaryData, sovHistory, alerts, onSele
                 <span className="text-2xl text-slate-400 font-light">/100</span>
               </div>
               <div className="flex items-center gap-3">
-                <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                  summaryData.stabilityLabel === 'High'
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                    : summaryData.stabilityLabel === 'Medium'
-                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                      : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                }`}>
-                  {summaryData.stabilityLabel || 'Low'} stability
-                </span>
                 <TrendIndicator
                   delta={trendDelta}
                   direction={trendDirection}
@@ -213,7 +204,7 @@ export function OverviewTab({ companyId, summaryData, sovHistory, alerts, onSele
         <Card className="border-slate-200/60 bg-white shadow-sm">
           <CardContent className="p-6">
             <h3 className="text-lg font-bold text-slate-900">Sentiment</h3>
-            <p className="text-sm text-slate-500 mt-1 mb-6">Combined comparison + trust prompts.</p>
+            <p className="text-sm text-slate-500 mt-1 mb-6">Trust &amp; validation prompts only.</p>
             <SentimentBar
               positive={sentiment.positive}
               neutral={sentiment.neutral}
@@ -221,7 +212,7 @@ export function OverviewTab({ companyId, summaryData, sovHistory, alerts, onSele
               total={sentiment.total}
             />
             <p className="text-xs text-slate-400 mt-3">
-              Based on {sentiment.positive + sentiment.neutral + sentiment.negative} comparison + trust simulations.
+              Based on {sentiment.positive + sentiment.neutral + sentiment.negative} trust &amp; validation simulations.
             </p>
           </CardContent>
         </Card>
