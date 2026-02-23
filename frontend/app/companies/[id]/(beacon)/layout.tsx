@@ -7,6 +7,7 @@ import { ToastNotification } from '@/components/beacon/toast-notification'
 import { useBeaconFilters, TIME_RANGES, MODEL_OPTIONS } from '@/stores/beacon-filters'
 import { useToast } from '@/hooks/use-toast'
 import { BeaconAnalyst } from '@/components/beacon/beacon-analyst'
+import { ExportMenu } from '@/components/beacon/export-menu'
 
 export default function BeaconLayout({
   children,
@@ -31,6 +32,7 @@ export default function BeaconLayout({
         timeRanges={TIME_RANGES as unknown as string[]}
         onTimeRangeChange={(r) => setTimeRange(r as typeof timeRange)}
         lastRun="2 hrs ago"
+        actions={<ExportMenu companyId={companyId} timeRange={timeRange} />}
       />
       <main className="max-w-[1400px] mx-auto px-6 py-8">
         {children}
