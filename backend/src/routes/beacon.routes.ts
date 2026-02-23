@@ -14,6 +14,7 @@ import {
   StarPromptBody,
 } from '../validators/beacon.validators'
 import { getPlatformLabel } from '../lib/platforms'
+import { cacheKey, cacheGet, cacheSet } from '../lib/cache'
 
 const router = Router()
 router.use(authenticate)
@@ -51,6 +52,18 @@ const isDiscovery = (cat?: string | null) => (cat || '').toLowerCase() === 'disc
 const isComparison = (cat?: string | null) => (cat || '').toLowerCase() === 'comparison'
 const isTrust = (cat?: string | null) => (cat || '').toLowerCase() === 'trust_validation'
 
+/** Build a filter string for cache key partitioning */
+function filterCacheKey(query: any): string {
+  const range = query.timeRange || '30'
+  const model = query.model || 'all'
+  return `${range}:${model}`
+}
+
+/** Set cache-control header for cached responses */
+function setCacheHeaders(res: Response, maxAgeSec: number) {
+  res.set('Cache-Control', `private, max-age=${maxAgeSec}`)
+}
+
 const PRESENCE_SCORE: Record<string, number> = {
   PRIMARY: 1.0,
   SECONDARY: 0.7,
@@ -67,6 +80,10 @@ router.get(
   async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
     if (!(await requireCompany(companyId, res))) return
+
+    const ck = cacheKey('overview-kpis', companyId, filterCacheKey(req.query))
+    const cached = await cacheGet(ck)
+    if (cached) { setCacheHeaders(res, 300); return res.json(cached) }
 
     const { sinceDate, modelFilter } = parseFilters(req.query as any)
     const where = buildSimWhere(companyId, sinceDate, modelFilter)
@@ -100,14 +117,18 @@ router.get(
     // Citation count
     const citationCount = await prisma.citationSource.count({ where: { companyId } })
 
-    res.json({
+    const data = {
       visibilityRate: Number(visibilityRate.toFixed(1)),
       firstChoiceRate: Number(firstChoiceRate.toFixed(1)),
       avgPosition: avgPosition !== null ? Number(avgPosition.toFixed(1)) : null,
       sentimentScore: Number(sentimentScore.toFixed(1)),
       citationCount,
       totalSimulations: totalDiscovery,
-    })
+    }
+
+    await cacheSet(ck, data, 300) // 5 minutes
+    setCacheHeaders(res, 300)
+    res.json(data)
   },
 )
 
@@ -253,6 +274,10 @@ router.get(
     const { companyId } = req.params
     if (!(await requireCompany(companyId, res))) return
 
+    const ck = cacheKey('model-snapshot', companyId, filterCacheKey(req.query))
+    const cached = await cacheGet(ck)
+    if (cached) { setCacheHeaders(res, 300); return res.json(cached) }
+
     const { sinceDate, modelFilter } = parseFilters(req.query as any)
     const where = buildSimWhere(companyId, sinceDate, modelFilter)
 
@@ -287,7 +312,10 @@ router.get(
 
     models.sort((a, b) => b.visibilityRate - a.visibilityRate)
 
-    res.json({ models })
+    const data = { models }
+    await cacheSet(ck, data, 300) // 5 minutes
+    setCacheHeaders(res, 300)
+    res.json(data)
   },
 )
 
@@ -553,6 +581,10 @@ router.get(
 
     const { limit, offset, mediaType, trustTier, sortBy } = req.query as any
 
+    const ck = cacheKey('sources-table', companyId, `${limit}:${offset}:${mediaType || ''}:${trustTier || ''}:${sortBy}`)
+    const cached = await cacheGet(ck)
+    if (cached) { setCacheHeaders(res, 600); return res.json(cached) }
+
     const where: any = { companyId }
     if (mediaType) where.mediaType = mediaType.toUpperCase()
     if (trustTier) where.trustTier = trustTier.toUpperCase()
@@ -564,7 +596,7 @@ router.get(
       prisma.citationSource.count({ where }),
     ])
 
-    res.json({
+    const data = {
       sources: sources.map((s, i) => ({
         rank: offset + i + 1,
         id: s.id,
@@ -582,7 +614,11 @@ router.get(
       total,
       limit,
       offset,
-    })
+    }
+
+    await cacheSet(ck, data, 600) // 10 minutes
+    setCacheHeaders(res, 600)
+    res.json(data)
   },
 )
 

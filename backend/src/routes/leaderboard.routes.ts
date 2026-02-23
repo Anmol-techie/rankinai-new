@@ -1,6 +1,7 @@
 import { Router, Response } from 'express'
 import { authenticate, AuthRequest } from '../middleware/auth.middleware'
 import leaderboardService from '../services/leaderboard.service'
+import { cacheKey, cacheGet, cacheSet } from '../lib/cache'
 
 const router = Router()
 router.use(authenticate)
@@ -12,7 +13,13 @@ router.use(authenticate)
 router.get('/company/:companyId', async (req: AuthRequest, res: Response) => {
   try {
     const { companyId } = req.params
+    const ck = cacheKey('leaderboard', companyId)
+    const cached = await cacheGet(ck)
+    if (cached) { res.set('Cache-Control', 'private, max-age=300'); return res.json(cached) }
+
     const leaderboard = await leaderboardService.getLeaderboard(companyId)
+    await cacheSet(ck, leaderboard, 300) // 5 minutes
+    res.set('Cache-Control', 'private, max-age=300')
     res.json(leaderboard)
   } catch (error) {
     console.error('Failed to get leaderboard:', error)

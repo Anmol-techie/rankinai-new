@@ -55,35 +55,35 @@ enum Role {
 }
 
 model Company {
-  id                 String         @id @default(uuid())
-  organizationId     String
-  name               String
-  websiteUrl         String
-  logoUrl            String?
-  overview           String?        @db.Text
-  language           String         @default("en")
-  industry           String?
-  targetRegions      String[]       @default(["GLOBAL"]) // Regions to track: GLOBAL, US, UK, INDIA, EUROPE, etc.
-  primaryRegion      String         @default("GLOBAL")    // Primary region for this company
-  targetCustomer     String?        @db.Text              // Optional: who is the target customer (e.g. "SMB SaaS founders", "enterprise CTOs")
-  rawScrapedContent  Json?
-  analyzedData       Json?
-  marketAnalysis     Json?
-  keywords           String[]
-  analysisStatus     AnalysisStatus @default(PENDING)
-  lastAnalyzedAt     DateTime?
+  id                String         @id @default(uuid())
+  organizationId    String
+  name              String
+  websiteUrl        String
+  logoUrl           String?
+  overview          String?        @db.Text
+  language          String         @default("en")
+  industry          String?
+  targetRegions     String[]       @default(["GLOBAL"]) // Regions to track: GLOBAL, US, UK, INDIA, EUROPE, etc.
+  primaryRegion     String         @default("GLOBAL") // Primary region for this company
+  targetCustomer    String?        @db.Text // Optional: who is the target customer (e.g. "SMB SaaS founders", "enterprise CTOs")
+  rawScrapedContent Json?
+  analyzedData      Json?
+  marketAnalysis    Json?
+  keywords          String[]
+  analysisStatus    AnalysisStatus @default(PENDING)
+  lastAnalyzedAt    DateTime?
 
   // Scheduler settings
-  scheduleEnabled    Boolean        @default(false)
-  scheduleFrequency  ScheduleFrequency @default(WEEKLY)
-  scheduleTimezone   String         @default("UTC")
-  scheduleNextRunAt  DateTime?
-  scheduleLastRunAt  DateTime?
-  scheduleModels     String[]       @default(["gpt-4.1-2025-04-14"])
-  scheduleRunsPerPrompt Int         @default(3)
+  scheduleEnabled       Boolean           @default(false)
+  scheduleFrequency     ScheduleFrequency @default(WEEKLY)
+  scheduleTimezone      String            @default("UTC")
+  scheduleNextRunAt     DateTime?
+  scheduleLastRunAt     DateTime?
+  scheduleModels        String[]          @default(["gpt-4.1-2025-04-14"])
+  scheduleRunsPerPrompt Int               @default(3)
 
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   organization          Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   competitors           Competitor[]
@@ -115,9 +115,9 @@ enum ScheduleFrequency {
 model Persona {
   id          String   @id @default(uuid())
   companyId   String
-  name        String   // e.g. "Frequent Traveler", "Budget-Conscious Parent"
+  name        String // e.g. "Frequent Traveler", "Budget-Conscious Parent"
   description String?  @db.Text // Story-like description of background, goals, motivations
-  country     String?  // Target country code or "all" for all countries
+  country     String? // Target country code or "all" for all countries
   isArchived  Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -144,10 +144,10 @@ enum SimulationRunStatus {
 }
 
 enum PresenceQuality {
-  PRIMARY    // Main recommendation, featured prominently (weight: 100)
-  SECONDARY  // Alternative/option (weight: 70)
-  MENTION    // Brief mention, not recommended (weight: 40)
-  ABSENT     // Not mentioned (weight: 0)
+  PRIMARY // Main recommendation, featured prominently (weight: 100)
+  SECONDARY // Alternative/option (weight: 70)
+  MENTION // Brief mention, not recommended (weight: 40)
+  ABSENT // Not mentioned (weight: 0)
 }
 
 model Competitor {
@@ -189,27 +189,29 @@ model Prompt {
   simulations Simulation[]
 
   @@index([companyId, region])
+  @@index([companyId, category])
+  @@index([companyId, starred])
 }
 
 model Simulation {
-  id                    String           @id @default(uuid())
-  promptId              String
-  companyId             String
-  runId                 String?
-  aiModel               String
-  aiProvider            String
-  region                String           @default("GLOBAL") // Region this simulation was run for
-  responseText          String?          @db.Text
-  responseMetadata      Json?
-  mentionsCompany       Boolean          @default(false)
-  mentionsCompetitors   Json?
+  id                     String           @id @default(uuid())
+  promptId               String
+  companyId              String
+  runId                  String?
+  aiModel                String
+  aiProvider             String
+  region                 String           @default("GLOBAL") // Region this simulation was run for
+  responseText           String?          @db.Text
+  responseMetadata       Json?
+  mentionsCompany        Boolean          @default(false)
+  mentionsCompetitors    Json?
   recommendationPosition Int?
-  sentiment             String?
-  presenceQuality       PresenceQuality? // PRIMARY, SECONDARY, MENTION, or ABSENT
-  presenceWeight        Int?             // Weighted score: 100, 70, 40, or 0
-  analysisData          Json?
-  analysisConfidence    Float            @default(1)
-  createdAt             DateTime         @default(now())
+  sentiment              String?
+  presenceQuality        PresenceQuality? // PRIMARY, SECONDARY, MENTION, or ABSENT
+  presenceWeight         Int? // Weighted score: 100, 70, 40, or 0
+  analysisData           Json?
+  analysisConfidence     Float            @default(1)
+  createdAt              DateTime         @default(now())
 
   prompt    Prompt         @relation(fields: [promptId], references: [id], onDelete: Cascade)
   company   Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -217,6 +219,8 @@ model Simulation {
   citations Citation[]
 
   @@index([companyId, region])
+  @@index([companyId, createdAt])
+  @@index([companyId, aiModel])
 }
 
 model SimulationRun {
@@ -234,7 +238,7 @@ model SimulationRun {
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
 
-  company     Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   simulations Simulation[]
 }
 
@@ -258,21 +262,21 @@ model ShareOfVoice {
 }
 
 model GeoRanking {
-  id                 String   @id @default(uuid())
-  companyId          String
-  geo                String   // "global", "AE", "AE-Dubai", "US", "US-NYC", etc.
-  geoType            GeoType  // GLOBAL, COUNTRY, CITY
-  geoDisplayName     String   // "Global", "UAE", "Dubai", etc.
-  industry           String
-  geoScore           Float    // 0-100
-  industryRank       Int      // 1, 2, 3...
-  shareOfVoice       Float    // percentage
-  totalCompetitors   Int      // how many competitors in this geo
-  visibilityBreakdown Json?   // { brandAuthority, contentCoverage, localRelevance, reviewsReputation, technicalTrust, differentiation }
-  competitorShares   Json?    // [{ name, shareOfVoice, rank, geoScore }]
-  recommendedActions String[] // geo-specific boost actions
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                  String   @id @default(uuid())
+  companyId           String
+  geo                 String // "global", "AE", "AE-Dubai", "US", "US-NYC", etc.
+  geoType             GeoType // GLOBAL, COUNTRY, CITY
+  geoDisplayName      String // "Global", "UAE", "Dubai", etc.
+  industry            String
+  geoScore            Float // 0-100
+  industryRank        Int // 1, 2, 3...
+  shareOfVoice        Float // percentage
+  totalCompetitors    Int // how many competitors in this geo
+  visibilityBreakdown Json? // { brandAuthority, contentCoverage, localRelevance, reviewsReputation, technicalTrust, differentiation }
+  competitorShares    Json? // [{ name, shareOfVoice, rank, geoScore }]
+  recommendedActions  String[] // geo-specific boost actions
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -289,25 +293,25 @@ enum GeoType {
 
 // Citation tracking models (Profound-style)
 model CitationSource {
-  id               String        @id @default(uuid())
-  companyId        String
-  url              String        @db.Text
-  domain           String        // extracted domain (e.g., "linkedin.com")
-  pageTitle        String?       @db.Text
-  mediaType        MediaType     @default(EARNED)
-  mentionStatus    MentionStatus @default(UNCHECKED)
-  citationCount    Int           @default(0)
-  previousCount    Int           @default(0)
-  shareOfVoice     Float         @default(0)
-  previousShare    Float         @default(0)
+  id                    String        @id @default(uuid())
+  companyId             String
+  url                   String        @db.Text
+  domain                String // extracted domain (e.g., "linkedin.com")
+  pageTitle             String?       @db.Text
+  mediaType             MediaType     @default(EARNED)
+  mentionStatus         MentionStatus @default(UNCHECKED)
+  citationCount         Int           @default(0)
+  previousCount         Int           @default(0)
+  shareOfVoice          Float         @default(0)
+  previousShare         Float         @default(0)
   trustTier             TrustTier     @default(TIER_3)
   weightedShare         Float         @default(0)
   previousWeightedShare Float         @default(0)
-  rank             Int?
-  lastCheckedAt    DateTime?
-  lastCitedAt      DateTime?
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  rank                  Int?
+  lastCheckedAt         DateTime?
+  lastCitedAt           DateTime?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
 
   company   Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
   citations Citation[]
@@ -317,6 +321,7 @@ model CitationSource {
   @@index([domain])
   @@index([mediaType])
   @@index([trustTier])
+  @@index([companyId, domain])
 }
 
 model Citation {
@@ -325,8 +330,8 @@ model Citation {
   citationSourceId String
   url              String   @db.Text
   title            String?  @db.Text
-  position         Int?     // position in the response (1st, 2nd, etc.)
-  metadata         Json?    // Enhanced metadata (snippet, providerMetadata, confidence, etc.)
+  position         Int? // position in the response (1st, 2nd, etc.)
+  metadata         Json? // Enhanced metadata (snippet, providerMetadata, confidence, etc.)
   createdAt        DateTime @default(now())
 
   simulation     Simulation     @relation(fields: [simulationId], references: [id], onDelete: Cascade)
@@ -337,43 +342,43 @@ model Citation {
 }
 
 enum MediaType {
-  EARNED    // blogs, news, articles
-  SOCIAL    // LinkedIn, Reddit, Twitter, etc.
-  OWNED     // company's own website
-  PAID      // ads, sponsored content
+  EARNED // blogs, news, articles
+  SOCIAL // LinkedIn, Reddit, Twitter, etc.
+  OWNED // company's own website
+  PAID // ads, sponsored content
 }
 
 enum MentionStatus {
-  MENTIONED   // company is mentioned on the page
-  UNDETECTED  // page exists but company not mentioned
-  UNCHECKED   // not yet checked
+  MENTIONED // company is mentioned on the page
+  UNDETECTED // page exists but company not mentioned
+  UNCHECKED // not yet checked
   UNAVAILABLE // page couldn't be fetched
 }
 
 enum TrustTier {
-  TIER_1  // Major authoritative sources (3x weight)
-  TIER_2  // Quality industry sources (2x weight)
-  TIER_3  // Everything else (1x weight)
+  TIER_1 // Major authoritative sources (3x weight)
+  TIER_2 // Quality industry sources (2x weight)
+  TIER_3 // Everything else (1x weight)
 }
 
 // Leaderboard snapshot for tracking rank changes over time
 model LeaderboardSnapshot {
-  id              String   @id @default(uuid())
-  companyId       String
-  snapshotDate    DateTime @default(now())
-  snapshotWeek    Int      // ISO week number
-  snapshotYear    Int
-  rankings        Json     // Array of { competitorId, competitorName, rank, shareOfVoice, mentions, firstPositions, score }
-  yourRank        Int
-  yourShareOfVoice Float
-  yourMentions    Int
+  id                 String   @id @default(uuid())
+  companyId          String
+  snapshotDate       DateTime @default(now())
+  snapshotWeek       Int // ISO week number
+  snapshotYear       Int
+  rankings           Json // Array of { competitorId, competitorName, rank, shareOfVoice, mentions, firstPositions, score }
+  yourRank           Int
+  yourShareOfVoice   Float
+  yourMentions       Int
   yourFirstPositions Int
-  yourScore       Float    // Composite gamification score
-  totalCompetitors Int
-  topMover        Json?    // { name, rankChange, direction }
-  biggestThreat   Json?    // { name, reason }
-  weeklyHighlights Json?   // { newCompetitors, droppedCompetitors, significantChanges }
-  createdAt       DateTime @default(now())
+  yourScore          Float // Composite gamification score
+  totalCompetitors   Int
+  topMover           Json? // { name, rankChange, direction }
+  biggestThreat      Json? // { name, reason }
+  weeklyHighlights   Json? // { newCompetitors, droppedCompetitors, significantChanges }
+  createdAt          DateTime @default(now())
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -384,21 +389,21 @@ model LeaderboardSnapshot {
 
 // Competitors discovered from AI simulation responses
 model DiscoveredCompetitor {
-  id               String   @id @default(uuid())
-  companyId        String
-  name             String
-  normalizedName   String   // lowercase, no special chars for dedup
-  mentionCount     Int      @default(1)
-  firstSeenAt      DateTime @default(now())
-  lastSeenAt       DateTime @default(now())
-  discoverySource  String   @default("SIMULATION") // SIMULATION, CITATION, etc.
-  isTracked        Boolean  @default(false) // Whether added to main Competitor list
-  isIgnored        Boolean  @default(false) // User chose to ignore
-  sampleContexts   Json?    // Array of sample response snippets where mentioned
-  simulationIds    String[] // IDs of simulations where discovered
-  confidenceScore  Float    @default(0.5)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  id              String   @id @default(uuid())
+  companyId       String
+  name            String
+  normalizedName  String // lowercase, no special chars for dedup
+  mentionCount    Int      @default(1)
+  firstSeenAt     DateTime @default(now())
+  lastSeenAt      DateTime @default(now())
+  discoverySource String   @default("SIMULATION") // SIMULATION, CITATION, etc.
+  isTracked       Boolean  @default(false) // Whether added to main Competitor list
+  isIgnored       Boolean  @default(false) // User chose to ignore
+  sampleContexts  Json? // Array of sample response snippets where mentioned
+  simulationIds   String[] // IDs of simulations where discovered
+  confidenceScore Float    @default(0.5)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -412,12 +417,12 @@ model DiscoveredCompetitor {
 model Achievement {
   id          String   @id @default(uuid())
   companyId   String
-  type        String   // FIRST_PLACE_STREAK, RANK_UP, SOV_MILESTONE, etc.
+  type        String // FIRST_PLACE_STREAK, RANK_UP, SOV_MILESTONE, etc.
   title       String
   description String
-  icon        String   // emoji or icon name
+  icon        String // emoji or icon name
   earnedAt    DateTime @default(now())
-  metadata    Json?    // Additional context
+  metadata    Json? // Additional context
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -427,19 +432,19 @@ model Achievement {
 
 // Scheduled run audit log
 model ScheduledRunLog {
-  id             String              @id @default(uuid())
-  companyId      String
-  scheduledAt    DateTime            // When it was scheduled to run
-  startedAt      DateTime?           // When it actually started
-  completedAt    DateTime?           // When it finished
-  status         ScheduledRunStatus  @default(PENDING)
-  runId          String?             // Reference to SimulationRun
-  totalPrompts   Int                 @default(0)
-  completedPrompts Int               @default(0)
-  failedPrompts  Int                 @default(0)
-  errorMessage   String?             @db.Text
-  triggeredBy    String              @default("SCHEDULER") // SCHEDULER, MANUAL, API
-  createdAt      DateTime            @default(now())
+  id               String             @id @default(uuid())
+  companyId        String
+  scheduledAt      DateTime // When it was scheduled to run
+  startedAt        DateTime? // When it actually started
+  completedAt      DateTime? // When it finished
+  status           ScheduledRunStatus @default(PENDING)
+  runId            String? // Reference to SimulationRun
+  totalPrompts     Int                @default(0)
+  completedPrompts Int                @default(0)
+  failedPrompts    Int                @default(0)
+  errorMessage     String?            @db.Text
+  triggeredBy      String             @default("SCHEDULER") // SCHEDULER, MANUAL, API
+  createdAt        DateTime           @default(now())
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -458,16 +463,16 @@ enum ScheduledRunStatus {
 
 // Alert system for notifications
 model Alert {
-  id          String      @id @default(uuid())
+  id          String        @id @default(uuid())
   companyId   String
   type        AlertType
   severity    AlertSeverity @default(MEDIUM)
   title       String
-  message     String      @db.Text
-  data        Json?       // Additional context data
-  isRead      Boolean     @default(false)
-  isDismissed Boolean     @default(false)
-  createdAt   DateTime    @default(now())
+  message     String        @db.Text
+  data        Json? // Additional context data
+  isRead      Boolean       @default(false)
+  isDismissed Boolean       @default(false)
+  createdAt   DateTime      @default(now())
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -478,12 +483,12 @@ model Alert {
 }
 
 enum AlertType {
-  NEW_STRONG_COMPETITOR   // High SOV or rapid growth competitor detected
-  VISIBILITY_DROP         // Significant visibility decrease
-  RANK_CHANGE            // Company rank changed significantly
-  SOV_MILESTONE          // Share of voice milestone reached
-  COMPETITOR_SURGE       // Existing competitor showing rapid growth
-  CITATION_SPIKE         // Unusual citation activity
+  NEW_STRONG_COMPETITOR // High SOV or rapid growth competitor detected
+  VISIBILITY_DROP // Significant visibility decrease
+  RANK_CHANGE // Company rank changed significantly
+  SOV_MILESTONE // Share of voice milestone reached
+  COMPETITOR_SURGE // Existing competitor showing rapid growth
+  CITATION_SPIKE // Unusual citation activity
 }
 
 enum AlertSeverity {
@@ -517,7 +522,7 @@ model Notification {
   id        String   @id @default(uuid())
   companyId String
   userId    String
-  type      String   // alert/info/success/warning
+  type      String // alert/info/success/warning
   title     String
   message   String   @db.Text
   link      String?
