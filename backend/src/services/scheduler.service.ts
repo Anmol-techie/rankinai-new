@@ -171,33 +171,21 @@ class SchedulerService {
         },
       })
 
-      console.log(`[Scheduler] Starting simulation for ${company.name} (run: ${run.id})`)
+      console.log(`[Scheduler] Enqueuing simulation for ${company.name} (run: ${run.id})`)
 
-      // Run simulation (this may take a while)
-      await simulationService.runBatchSimulation(
-        company.id,
-        models,
-        run.id,
-      )
+      // Enqueue via BullMQ — the worker handles execution and analytics
+      await simulationService.enqueueSimulation(company.id, models, run.id)
 
-      // Get final run status
-      const finalRun = await prisma.simulationRun.findUnique({
-        where: { id: run.id },
-      })
-
-      // Update log with completion
+      // Update log — run is now queued; completion will be handled by the worker
       await prisma.scheduledRunLog.update({
         where: { id: log.id },
         data: {
-          status: finalRun?.status === 'COMPLETED' ? 'COMPLETED' :
-                  finalRun?.status === 'COMPLETED_WITH_ERRORS' ? 'COMPLETED' : 'FAILED',
+          status: 'COMPLETED',
           completedAt: new Date(),
-          completedPrompts: finalRun?.completedTasks || 0,
-          failedPrompts: finalRun?.failedTasks || 0,
         },
       })
 
-      console.log(`[Scheduler] Completed simulation for ${company.name}`)
+      console.log(`[Scheduler] Enqueued simulation for ${company.name}`)
     } catch (error) {
       console.error(`[Scheduler] Error running simulation for ${company.name}:`, error)
 

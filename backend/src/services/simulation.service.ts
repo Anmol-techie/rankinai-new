@@ -1,10 +1,12 @@
 import axios from 'axios'
 import prisma from '../lib/db'
 import { openai } from '../lib/openai'
+import { simulationQueue, type SimulationJobData } from '../lib/queue'
 import citationService from './citation.service'
 import competitorService from './competitor.service'
 import leaderboardService from './leaderboard.service'
 import alertService from './alert.service'
+import { invalidateBeaconCaches } from '../lib/cache'
 import type { EnhancedCitationInput, CitationExtractionResult } from '../types/citations'
 
 type Provider = 'openai' | 'gemini' | 'perplexity'
@@ -1582,6 +1584,7 @@ OUTPUT RULES:
       leaderboardService.autoTrackTopCompetitors(prompt.companyId, 15).catch(err => {
         console.error('Failed to auto-track competitors after simulation:', err)
       })
+      invalidateBeaconCaches(prompt.companyId).catch(() => {})
     }
   }
 
@@ -1792,10 +1795,30 @@ OUTPUT RULES:
       alertService.runAllChecks(companyId).catch(err => {
         console.error('Failed to run alert checks after batch simulation:', err)
       })
+      invalidateBeaconCaches(companyId).catch(() => {})
     }
 
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
     console.log(`[Batch Simulation] Finished run ${runId}: ${completedTasks} completed, ${failedTasks} failed in ${elapsed}s`)
+  }
+
+  /**
+   * Enqueue a batch simulation via BullMQ instead of running inline.
+   * Returns the BullMQ job ID for progress tracking.
+   */
+  async enqueueSimulation(
+    companyId: string,
+    models: string[],
+    runId: string,
+    promptId?: string,
+  ): Promise<string> {
+    const job = await simulationQueue.add(
+      promptId ? 'prompt-simulation' : 'batch-simulation',
+      { companyId, models, runId, promptId } satisfies SimulationJobData,
+      { jobId: `sim-${runId}` },
+    )
+    console.log(`[SimulationService] Enqueued job ${job.id} for run ${runId}`)
+    return job.id!
   }
 
   /**
@@ -2070,6 +2093,12 @@ export interface SimulationService {
     models?: string[],
     runId?: string,
   ): Promise<void>
+  enqueueSimulation(
+    companyId: string,
+    models: string[],
+    runId: string,
+    promptId?: string,
+  ): Promise<string>
   saveSimulation(companyId: string, result: SimulationResult & { runId?: string }): Promise<void>
 }
 
