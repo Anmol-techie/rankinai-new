@@ -38,10 +38,10 @@ export class CompetitorService {
       const allCompetitors = [...aiCompetitors, ...searchCompetitors]
       const uniqueCompetitors = this.deduplicateCompetitors(allCompetitors)
 
-      // Take top 12 by confidence
+      // Take top 5 by confidence
       return uniqueCompetitors
         .sort((a, b) => b.confidence - a.confidence)
-        .slice(0, 12)
+        .slice(0, 5)
     } catch (error) {
       console.error('Competitor discovery error:', error)
       throw new Error(`Failed to discover competitors: ${error}`)
@@ -60,7 +60,7 @@ export class CompetitorService {
       - Well-known alternatives
       - Both established players and emerging startups`
 
-          const userPrompt = `Identify 10-12 likely competitors for this company:
+          const userPrompt = `Identify 5 likely competitors for this company:
 
       COMPANY: ${company.name}
       WEBSITE: ${company.websiteUrl}

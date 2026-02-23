@@ -34,6 +34,26 @@ function isSentimentSimulation(sim: { prompt?: { category?: string | null } }): 
   return isSentimentCategory(sim.prompt?.category)
 }
 
+/** Bucket weights for scoring — trust prompts matter most */
+const BUCKET_WEIGHTS: Record<string, number> = {
+  discovery: 1.0,
+  comparison: 1.2,
+  trust_validation: 1.5,
+}
+
+/** Brand-agnostic = brandAwareness tag is 'unknown' or absent */
+function isBrandAgnostic(tags: string[] | null | undefined): boolean {
+  if (!tags || !Array.isArray(tags)) return true
+  const tag = tags.find(t => t.startsWith('brand_awareness:'))
+  if (!tag) return true
+  return tag.split(':')[1] === 'unknown'
+}
+
+function getBucketWeight(category: string | null | undefined): number {
+  const key = normalizeCategory(category) || 'discovery'
+  return BUCKET_WEIGHTS[key] ?? BUCKET_WEIGHTS.discovery
+}
+
 /** Presence quality to 0-1 scale */
 const PRESENCE_QUALITY_SCORE: Record<string, number> = {
   PRIMARY: 1.0,
@@ -2045,59 +2065,64 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
 
     const discoverySimulations = simulations.filter(isDiscoverySimulation)
     const sentimentSimulations = simulations.filter(isSentimentSimulation)
-    const totalSimulations = discoverySimulations.length
 
     // =========================================================================
     // Discovery Visibility Score (Spec-Compliant)
-    // Uses ONLY discovery prompts
-    // Formula: 100 * avg(avg_presence_quality per prompt)
+    // Brand-agnostic prompts ONLY — bucket-weighted
+    // per_prompt_score = BUCKET_WEIGHTS[bucket] * avg_presence_quality
+    // overall = 100 * sum(per_prompt_score) / sum(max_bucket_weight)
     // =========================================================================
-    const discoverySims = discoverySimulations
 
-    // Group discovery sims by prompt
-    const discoveryPromptGroups = new Map<string, {
+    // Filter to brand-agnostic simulations only (brandAwareness = 'unknown')
+    const brandAgnosticSims = simulations.filter(sim =>
+      sim.prompt && isBrandAgnostic((sim.prompt as any).tags)
+    )
+
+    // Group brand-agnostic sims by prompt
+    const visibilityPromptGroups = new Map<string, {
       bucket: string
       presenceScores: number[]
       presentCount: number
       totalCount: number
     }>()
 
-    discoverySims.forEach(sim => {
+    brandAgnosticSims.forEach(sim => {
       if (!sim.prompt) return
       const pid = sim.prompt.id
-      if (!discoveryPromptGroups.has(pid)) {
-        discoveryPromptGroups.set(pid, {
+      if (!visibilityPromptGroups.has(pid)) {
+        visibilityPromptGroups.set(pid, {
           bucket: sim.prompt.category || 'discovery',
           presenceScores: [],
           presentCount: 0,
           totalCount: 0,
         })
       }
-      const group = discoveryPromptGroups.get(pid)!
+      const group = visibilityPromptGroups.get(pid)!
       const quality = getPresenceQualityScore((sim as any).presenceQuality)
       group.presenceScores.push(quality)
       group.totalCount += 1
       if (sim.mentionsCompany) group.presentCount += 1
     })
 
-    let discoveryScoreSum = 0
-    let discoveryPromptCount = 0
+    let weightedScoreSum = 0
+    let maxWeightSum = 0
     let stabilityProbabilities: number[] = []
 
-    discoveryPromptGroups.forEach((group) => {
+    visibilityPromptGroups.forEach((group) => {
       const avgQuality = group.presenceScores.length > 0
         ? group.presenceScores.reduce((a, b) => a + b, 0) / group.presenceScores.length
         : 0
-      discoveryScoreSum += avgQuality
-      discoveryPromptCount += 1
+      const weight = getBucketWeight(group.bucket)
+      weightedScoreSum += weight * avgQuality
+      maxWeightSum += weight
 
       // Stability: presence probability per prompt
       const presenceProb = group.totalCount > 0 ? group.presentCount / group.totalCount : 0
       stabilityProbabilities.push(presenceProb)
     })
 
-    const discoveryVisibilityScore = discoveryPromptCount > 0
-      ? Math.round((discoveryScoreSum / discoveryPromptCount) * 100)
+    const discoveryVisibilityScore = maxWeightSum > 0
+      ? Math.round((weightedScoreSum / maxWeightSum) * 100)
       : 0
 
     // Stability indicator
@@ -2107,7 +2132,11 @@ router.get('/company/:companyId/summary', async (req: AuthRequest, res, next) =>
     const stabilityLabel = getStabilityLabel(avgStability)
     const stabilityScore = Number(avgStability.toFixed(2))
 
-    // Legacy weighted visibility (all prompts, for backwards compat)
+    // Discovery-only sims for legacy metrics
+    const discoverySims = discoverySimulations
+    const totalSimulations = discoverySims.length
+
+    // Legacy weighted visibility (discovery prompts only, for backwards compat)
     const weightedSum = discoverySims.reduce((sum, sim) => {
       return sum + ((sim as any).presenceWeight ?? (sim.mentionsCompany ? 40 : 0))
     }, 0)
