@@ -11,6 +11,7 @@ import leaderboardRoutes from './routes/leaderboard.routes'
 import schedulerRoutes from './routes/scheduler.routes'
 import alertRoutes from './routes/alert.routes'
 import recommendationsRoutes from './routes/recommendations.routes'
+import beaconRoutes from './routes/beacon.routes'
 import schedulerService from './services/scheduler.service'
 import { errorHandler } from './middleware/error.middleware'
 
@@ -51,6 +52,7 @@ app.use('/api/leaderboard', leaderboardRoutes)
 app.use('/api/scheduler', schedulerRoutes)
 app.use('/api/alerts', alertRoutes)
 app.use('/api/recommendations', recommendationsRoutes)
+app.use('/api/beacon', beaconRoutes)
 
 // Error handling
 app.use(errorHandler)

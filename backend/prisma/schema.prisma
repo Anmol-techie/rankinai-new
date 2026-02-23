@@ -99,6 +99,7 @@ model Company {
   achievements          Achievement[]
   scheduledRunLogs      ScheduledRunLog[]
   alerts                Alert[]
+  actions               Action[]
 }
 
 enum ScheduleFrequency {
@@ -175,6 +176,7 @@ model Prompt {
   intentStrength String?  @default("medium")
   targetPersona  String?
   region         String   @default("GLOBAL") // Target region for this prompt
+  starred        Boolean  @default(false)
   isActive       Boolean  @default(true)
   isEdited       Boolean  @default(false)
   originalText   String?  @db.Text
@@ -487,4 +489,24 @@ enum AlertSeverity {
   MEDIUM
   HIGH
   CRITICAL
+}
+
+model Action {
+  id           String    @id @default(uuid())
+  companyId    String
+  priority     String    @default("MEDIUM") // HIGH, MEDIUM, LOW
+  title        String
+  reason       String    @default("") @db.Text
+  impactArea   String    @default("general") // e.g. "visibility", "citations", "sentiment"
+  evidenceType String    @default("manual") // e.g. "simulation", "citation", "leaderboard"
+  status       String    @default("open") // open, completed, dismissed
+  completedAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([status])
+  @@index([priority])
 }
