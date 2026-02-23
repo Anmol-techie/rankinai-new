@@ -7,6 +7,7 @@ export const generalLimiter = rateLimit({
   max: 100,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { ip: false },
   message: { error: 'Too many requests, please try again later.' },
 })
 
@@ -16,6 +17,7 @@ export const authLimiter = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { ip: false },
   message: { error: 'Too many authentication attempts, please try again later.' },
 })
 
@@ -25,6 +27,7 @@ export const analystLimiter = rateLimit({
   max: 20,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: false,
   keyGenerator: (req) => {
     const authReq = req as AuthRequest
     return authReq.user?.userId || req.ip || 'unknown'
