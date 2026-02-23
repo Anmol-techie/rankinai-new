@@ -17,6 +17,8 @@ import beaconRoutes from './routes/beacon.routes'
 import beaconAnalystRoutes from './routes/beacon-analyst.routes'
 import notificationRoutes from './routes/notification.routes'
 import queueRoutes from './routes/queue.routes'
+import exportRoutes from './routes/export.routes'
+import shareRoutes from './routes/share.routes'
 import schedulerService from './services/scheduler.service'
 import { errorHandler } from './middleware/error.middleware'
 import { generalLimiter, authLimiter, analystLimiter } from './middleware/rate-limit.middleware'
@@ -97,6 +99,8 @@ app.use('/api/beacon', beaconRoutes)
 app.use('/api/beacon-analyst', analystLimiter, beaconAnalystRoutes)
 app.use('/api/notifications', notificationRoutes)
 app.use('/api/queue', queueRoutes)
+app.use('/api/export', exportRoutes)
+app.use('/api/share', shareRoutes)
 
 // Sentry error handler (must be before app error handler)
 app.use(sentryErrorHandler())

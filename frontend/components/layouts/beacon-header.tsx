@@ -10,6 +10,7 @@ import {
   Loader2,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { NotificationBell } from '@/components/beacon/notification-bell'
 
 interface BeaconHeaderProps {
   companyName: string
@@ -142,6 +143,8 @@ export function BeaconHeader({
             )}
             {running ? 'Running…' : 'Run Now'}
           </motion.button>
+
+          <NotificationBell />
 
           {actions}
         </div>

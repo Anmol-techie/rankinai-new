@@ -100,6 +100,8 @@ model Company {
   scheduledRunLogs      ScheduledRunLog[]
   alerts                Alert[]
   actions               Action[]
+  notifications         Notification[]
+  shareLinks            ShareLink[]
 }
 
 enum ScheduleFrequency {
@@ -509,4 +511,34 @@ model Action {
   @@index([companyId])
   @@index([status])
   @@index([priority])
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  companyId String
+  userId    String
+  type      String   // alert/info/success/warning
+  title     String
+  message   String   @db.Text
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([companyId])
+}
+
+model ShareLink {
+  id        String   @id @default(uuid())
+  companyId String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([token])
 }
