@@ -510,8 +510,8 @@ export default function BeaconSourcesPage() {
         ) : filteredSources.length === 0 ? (
           <BeaconEmptyState
             icon={<Globe className="w-6 h-6" />}
-            title="No sources found"
-            description="Run simulations to discover which sources AI models cite for your brand."
+            title="No sources match the current filters"
+            description="Try removing a filter or search term."
           />
         ) : (
           <StandardTable
@@ -552,7 +552,7 @@ export default function BeaconSourcesPage() {
           <BeaconEmptyState
             icon={<Sparkles className="w-6 h-6" />}
             title="No source gaps detected"
-            description="Great news — AI models aren't citing competitor-only sources right now."
+            description="Great news. No high-impact competitor-only source gaps found right now."
           />
         ) : (
           <StandardTable

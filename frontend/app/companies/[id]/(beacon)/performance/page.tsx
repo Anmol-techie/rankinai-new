@@ -27,6 +27,7 @@ import {
   Lightbulb,
 } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useBeaconFilters } from '@/stores/beacon-filters'
 import { SummaryStrip } from '@/components/beacon/summary-strip'
 import { FilterBar } from '@/components/beacon/filter-bar'
 import { FilterDropdown } from '@/components/beacon/filter-dropdown'
@@ -337,6 +338,7 @@ function transformTrustData(data: any): { summary: any; rows: TrustRow[] } {
 export default function BeaconPerformancePage() {
   const params = useParams<{ id: string }>()
   const companyId = params.id
+  const { timeRange, model } = useBeaconFilters()
 
   const [activeTab, setActiveTab] = useState<SubTab>('discovery')
   const [search, setSearch] = useState('')
@@ -653,9 +655,9 @@ export default function BeaconPerformancePage() {
             <>
               <SummaryStrip
                 items={[
-                  { label: 'Discovery Visibility Rate', value: `${discoveryData.summary.visibilityRate}%`, icon: <Eye className="w-4 h-4" /> },
-                  { label: 'First Choice Rate', value: `${discoveryData.summary.firstChoiceRate}%`, icon: <Award className="w-4 h-4" /> },
-                  { label: 'Avg Rank', value: discoveryData.summary.avgRank, icon: <Hash className="w-4 h-4" /> },
+                  { label: 'Discovery Visibility Rate', value: `${discoveryData.summary.visibilityRate}%`, icon: <Eye className="w-4 h-4" />, tooltip: 'The percentage of discovery prompts where your brand is mentioned by the selected AI models.' },
+                  { label: 'First Choice Rate', value: `${discoveryData.summary.firstChoiceRate}%`, icon: <Award className="w-4 h-4" />, tooltip: 'The percentage of discovery prompts where your brand is ranked or recommended in the first position.' },
+                  { label: 'Avg Rank', value: discoveryData.summary.avgRank, icon: <Hash className="w-4 h-4" />, tooltip: 'Your average position when your brand is mentioned in relevant prompts. Lower is better (rank 1 is strongest).' },
                   { label: 'Prompt Coverage', value: discoveryData.summary.promptCoverage, icon: <Layers className="w-4 h-4" /> },
                 ]}
               />
@@ -697,8 +699,8 @@ export default function BeaconPerformancePage() {
               ) : (
                 <BeaconEmptyState
                   icon={<Eye className="w-6 h-6" />}
-                  title="No discovery data"
-                  description="No prompts match your current filters. Try adjusting your search or filter criteria."
+                  title="No prompts match these filters"
+                  description="Try removing a filter or search term."
                 />
               )}
             </>
@@ -721,8 +723,8 @@ export default function BeaconPerformancePage() {
             <>
               <SummaryStrip
                 items={[
-                  { label: 'Win Rate', value: comparisonData.summary.winRate, icon: <Trophy className="w-4 h-4" /> },
-                  { label: 'Loss Rate', value: comparisonData.summary.lossRate, icon: <XCircle className="w-4 h-4" /> },
+                  { label: 'Win Rate', value: comparisonData.summary.winRate, icon: <Trophy className="w-4 h-4" />, tooltip: 'The percentage of comparison prompts where your brand is favored over the selected competitor.' },
+                  { label: 'Loss Rate', value: comparisonData.summary.lossRate, icon: <XCircle className="w-4 h-4" />, tooltip: 'The percentage of comparison prompts where the competitor is favored over your brand.' },
                   { label: 'Tie Rate', value: comparisonData.summary.tieRate, icon: <Equal className="w-4 h-4" /> },
                   { label: 'Most Challenging', value: comparisonData.summary.mostChallenging, icon: <UserX className="w-4 h-4" /> },
                 ]}
@@ -764,8 +766,8 @@ export default function BeaconPerformancePage() {
               ) : (
                 <BeaconEmptyState
                   icon={<Trophy className="w-6 h-6" />}
-                  title="No comparison data"
-                  description="No comparisons match your current filters."
+                  title="No prompts match these filters"
+                  description="Try removing a filter or search term."
                 />
               )}
             </>
@@ -788,7 +790,7 @@ export default function BeaconPerformancePage() {
             <>
               <SummaryStrip
                 items={[
-                  { label: 'Trust Score', value: trustData.summary.trustScore, icon: <ShieldCheck className="w-4 h-4" /> },
+                  { label: 'Trust Score', value: trustData.summary.trustScore, icon: <ShieldCheck className="w-4 h-4" />, tooltip: 'A summary of trust sentiment across trust/validation prompts, based on how AI models describe your brand (positive, neutral, or negative).' },
                   { label: 'Positive %', value: trustData.summary.positivePercent, icon: <ThumbsUp className="w-4 h-4" /> },
                   { label: 'Negative %', value: trustData.summary.negativePercent, icon: <ThumbsDown className="w-4 h-4" /> },
                   { label: 'High-Risk Count', value: trustData.summary.highRiskCount, icon: <AlertTriangle className="w-4 h-4" /> },
@@ -832,8 +834,8 @@ export default function BeaconPerformancePage() {
               ) : (
                 <BeaconEmptyState
                   icon={<ShieldCheck className="w-6 h-6" />}
-                  title="No trust data"
-                  description="No trust signals match your current filters."
+                  title="No high-risk trust prompts found in this period"
+                  description="Try removing a filter or search term."
                 />
               )}
             </>

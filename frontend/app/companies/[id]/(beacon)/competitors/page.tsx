@@ -19,6 +19,7 @@ import {
   Eye,
 } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useBeaconFilters } from '@/stores/beacon-filters'
 import { SummaryStrip } from '@/components/beacon/summary-strip'
 import { ToggleChips } from '@/components/beacon/toggle-chips'
 import { StandardTable, ColumnDef } from '@/components/beacon/standard-table'
@@ -391,6 +392,7 @@ export default function BeaconCompetitorsPage() {
             label: 'Competitor Volatility',
             value: `${volatility} avg rank shift`,
             icon: <Activity className="w-4 h-4" />,
+            tooltip: 'How much competitor rankings and visibility are changing over time. High volatility means the landscape is shifting quickly.',
           },
           {
             label: 'New Competitors Detected',
@@ -414,8 +416,8 @@ export default function BeaconCompetitorsPage() {
         {filteredRankings.length === 0 ? (
           <BeaconEmptyState
             icon={<Users className="w-6 h-6" />}
-            title="No competitors found"
-            description="Run more simulations to discover competitors in your space."
+            title="No new competitors detected in this period"
+            description="We will show newly detected competitors as more runs complete."
           />
         ) : (
           <>
@@ -504,8 +506,8 @@ export default function BeaconCompetitorsPage() {
         ) : emergingThreats.length === 0 ? (
           <BeaconEmptyState
             icon={<ShieldAlert className="w-6 h-6" />}
-            title="No emerging threats"
-            description="New competitors will appear here as they are detected in AI model responses."
+            title="No new competitors detected in this period"
+            description="We will show newly detected competitors as more runs complete."
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">

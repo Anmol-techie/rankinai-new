@@ -2,7 +2,7 @@
 
 import { ReactNode } from 'react'
 import { motion } from 'framer-motion'
-import { TrendingUp, TrendingDown, Minus } from 'lucide-react'
+import { TrendingUp, TrendingDown, Minus, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface KpiCardProps {
@@ -14,6 +14,7 @@ interface KpiCardProps {
   trendLabel?: string
   icon?: ReactNode
   sparkline?: ReactNode
+  tooltip?: string
   className?: string
 }
 
@@ -25,6 +26,7 @@ export function KpiCard({
   trendLabel,
   icon,
   sparkline,
+  tooltip,
   className,
 }: KpiCardProps) {
   const trendColor =
@@ -51,6 +53,15 @@ export function KpiCard({
         <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
           {icon && <span className="text-slate-400">{icon}</span>}
           {label}
+          {tooltip && (
+            <div className="group/tip relative ml-0.5">
+              <Info className="w-3 h-3 text-slate-300 cursor-help" />
+              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 p-2.5 rounded-lg bg-slate-900 text-white text-[11px] leading-relaxed opacity-0 invisible group-hover/tip:opacity-100 group-hover/tip:visible transition-all duration-150 pointer-events-none z-50 shadow-lg">
+                {tooltip}
+                <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 w-2 h-2 bg-slate-900 rotate-45" />
+              </div>
+            </div>
+          )}
         </div>
         {trend && changePercent !== undefined && (
           <span className={cn('inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold', trendColor)}>

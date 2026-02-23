@@ -18,6 +18,7 @@ import {
   Bot,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { useBeaconFilters } from '@/stores/beacon-filters'
 import { KpiCard } from '@/components/beacon/kpi-card'
 import { InsightFeedItem } from '@/components/beacon/insight-feed-item'
 import { AlertCard } from '@/components/beacon/alert-card'
@@ -91,39 +92,53 @@ const severityMap: Record<string, 'critical' | 'warning' | 'info'> = {
 }
 
 // ─── Page ───────────────────────────────────────────────────────────────
+// Map alert severity to the page it should deep-link to
+function alertDeepLink(companyId: string, severity: string): string {
+  if (severity === 'HIGH') return `/companies/${companyId}/performance`
+  if (severity === 'MEDIUM') return `/companies/${companyId}/sources`
+  return `/companies/${companyId}/actions`
+}
+
 export default function BeaconOverviewPage() {
   const params = useParams<{ id: string }>()
   const companyId = params.id
   const router = useRouter()
+  const { timeRange, model } = useBeaconFilters()
+
+  // Build query params from shared filters
+  const filterParams = new URLSearchParams()
+  if (timeRange !== '7d') filterParams.set('timeRange', timeRange)
+  if (model !== 'All Models') filterParams.set('model', model)
+  const qs = filterParams.toString() ? `?${filterParams}` : ''
 
   const kpis = useQuery<OverviewKpis>({
-    queryKey: ['beacon', companyId, 'overview-kpis'],
-    queryFn: () => api.get(`/beacon/company/${companyId}/overview-kpis`).then(r => r.data),
+    queryKey: ['beacon', companyId, 'overview-kpis', timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/overview-kpis${qs}`).then(r => r.data),
   })
 
   const changed = useQuery<WhatChanged>({
-    queryKey: ['beacon', companyId, 'what-changed'],
-    queryFn: () => api.get(`/beacon/company/${companyId}/what-changed`).then(r => r.data),
+    queryKey: ['beacon', companyId, 'what-changed', timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/what-changed${qs}`).then(r => r.data),
   })
 
   const alerts = useQuery<{ alerts: Alert[] }>({
-    queryKey: ['beacon', companyId, 'priority-alerts'],
-    queryFn: () => api.get(`/beacon/company/${companyId}/priority-alerts`).then(r => r.data),
+    queryKey: ['beacon', companyId, 'priority-alerts', timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/priority-alerts${qs}`).then(r => r.data),
   })
 
   const starred = useQuery<{ starredPrompts: StarredPrompt[] }>({
-    queryKey: ['beacon', companyId, 'starred-prompts'],
-    queryFn: () => api.get(`/beacon/company/${companyId}/starred-prompts`).then(r => r.data),
+    queryKey: ['beacon', companyId, 'starred-prompts', timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/starred-prompts${qs}`).then(r => r.data),
   })
 
   const models = useQuery<{ models: ModelSnapshot[] }>({
-    queryKey: ['beacon', companyId, 'model-snapshot'],
-    queryFn: () => api.get(`/beacon/company/${companyId}/model-snapshot`).then(r => r.data),
+    queryKey: ['beacon', companyId, 'model-snapshot', timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/model-snapshot${qs}`).then(r => r.data),
   })
 
   const action = useQuery<{ topAction: TopAction | null }>({
-    queryKey: ['beacon', companyId, 'top-action'],
-    queryFn: () => api.get(`/beacon/company/${companyId}/top-action`).then(r => r.data),
+    queryKey: ['beacon', companyId, 'top-action', timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/top-action${qs}`).then(r => r.data),
   })
 
   // ── Build change items for the insight feed ───────────────────────────
@@ -183,12 +198,14 @@ export default function BeaconOverviewPage() {
             icon={<Eye className="w-4 h-4" />}
             trend={kpis.data.visibilityRate > 50 ? 'up' : kpis.data.visibilityRate < 30 ? 'down' : 'flat'}
             trendLabel={`${kpis.data.totalSimulations} simulations`}
+            tooltip="A weighted score showing how often and how prominently your brand appears in discovery prompts across selected AI models."
           />
           <KpiCard
             label="Share of Voice"
             value={kpis.data.citationCount}
             icon={<Megaphone className="w-4 h-4" />}
             trendLabel="Total citations"
+            tooltip="Your share of total brand mentions across tracked prompts, compared with competitors, within the selected time range."
           />
           <KpiCard
             label="First Choice Rate"
@@ -196,6 +213,7 @@ export default function BeaconOverviewPage() {
             icon={<Trophy className="w-4 h-4" />}
             trend={kpis.data.firstChoiceRate > 30 ? 'up' : kpis.data.firstChoiceRate < 10 ? 'down' : 'flat'}
             trendLabel="Recommended #1"
+            tooltip="The percentage of discovery prompts where your brand is ranked or recommended in the first position."
           />
           <KpiCard
             label="Trust Score"
@@ -203,6 +221,7 @@ export default function BeaconOverviewPage() {
             icon={<ShieldCheck className="w-4 h-4" />}
             trend={kpis.data.sentimentScore > 0 ? 'up' : kpis.data.sentimentScore < 0 ? 'down' : 'flat'}
             trendLabel="Sentiment index"
+            tooltip="A summary of trust sentiment across trust/validation prompts, based on how AI models describe your brand (positive, neutral, or negative)."
           />
           <KpiCard
             label="Competitive Rank"
@@ -214,6 +233,7 @@ export default function BeaconOverviewPage() {
                 : 'flat'
             }
             trendLabel="Avg position"
+            tooltip="Your current position in the competitor leaderboard based on AI visibility performance in the selected market."
           />
         </div>
       ) : (
@@ -245,8 +265,8 @@ export default function BeaconOverviewPage() {
             </div>
           ) : (
             <BeaconEmptyState
-              title="No changes detected"
-              description="Metrics are steady since the last period."
+              title="No major changes since the last run"
+              description="Your visibility is stable."
               className="py-10"
             />
           )}
@@ -266,13 +286,21 @@ export default function BeaconOverviewPage() {
                   title={alert.title}
                   description={alert.reason}
                   timestamp={new Date(alert.createdAt).toLocaleDateString()}
+                  action={
+                    <button
+                      onClick={() => router.push(alertDeepLink(companyId, alert.severity))}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1"
+                    >
+                      Investigate <ArrowRight className="w-3 h-3" />
+                    </button>
+                  }
                 />
               ))}
             </div>
           ) : (
             <BeaconEmptyState
               icon={<AlertTriangle className="w-5 h-5" />}
-              title="No active alerts"
+              title="No priority alerts right now"
               description="All clear — no issues require your attention right now."
               className="py-10"
             />
@@ -322,7 +350,7 @@ export default function BeaconOverviewPage() {
           <BeaconEmptyState
             icon={<Star className="w-5 h-5" />}
             title="No starred prompts"
-            description="Star your most important prompts to track them here."
+            description="Star important prompts to track them here every day."
             className="py-10"
           />
         )}

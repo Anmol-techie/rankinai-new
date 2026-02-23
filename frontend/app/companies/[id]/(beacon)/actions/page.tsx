@@ -180,7 +180,7 @@ export default function BeaconActionsPage() {
       <SummaryStrip
         items={[
           { label: 'High Priority Actions', value: highPriorityCount, icon: <AlertTriangle className="w-4 h-4 text-red-500" /> },
-          { label: 'Est. Visibility Uplift', value: estimatedUplift, icon: <TrendingUp className="w-4 h-4 text-emerald-500" /> },
+          { label: 'Est. Visibility Uplift', value: estimatedUplift, icon: <TrendingUp className="w-4 h-4 text-emerald-500" />, tooltip: 'A projected improvement range based on the expected impact of completing recommended actions.' },
           { label: 'Actions In Progress', value: inProgressCount, icon: <Clock className="w-4 h-4 text-amber-500" /> },
           { label: 'Recently Resolved', value: recentlyResolved, icon: <CheckCircle2 className="w-4 h-4 text-emerald-500" /> },
         ]}
@@ -230,10 +230,20 @@ export default function BeaconActionsPage() {
         ) : (
           <BeaconEmptyState
             icon={<Zap className="w-6 h-6" />}
-            title="No active actions"
-            description={search || priorityFilter !== 'All' || impactFilter !== 'All'
-              ? 'Try adjusting your filters to see more actions.'
-              : 'You\'re all caught up — no recommended actions right now.'}
+            title={
+              (search || priorityFilter !== 'All' || statusFilter !== 'All' || impactFilter !== 'All' || evidenceFilter !== 'All')
+                ? 'No active actions'
+                : allActions.length === 0
+                  ? 'No actions generated yet'
+                  : 'No high-priority actions right now'
+            }
+            description={
+              (search || priorityFilter !== 'All' || statusFilter !== 'All' || impactFilter !== 'All' || evidenceFilter !== 'All')
+                ? 'Try adjusting your filters to see more actions.'
+                : allActions.length === 0
+                  ? 'Complete a run to get recommendations.'
+                  : 'You are in a strong position.'
+            }
             className="py-12"
           />
         )}

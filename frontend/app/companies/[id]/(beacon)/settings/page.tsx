@@ -320,7 +320,17 @@ export default function BeaconSettingsPage() {
           <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Settings</h2>
           <p className="text-sm text-slate-500 mt-1">Configure your Beacon monitoring preferences.</p>
         </div>
-        <LoadingSkeleton variant="card" count={2} />
+        <div className="flex gap-6">
+          <div className="w-48 shrink-0 space-y-1">
+            <LoadingSkeleton variant="row" count={7} />
+          </div>
+          <div className="flex-1">
+            <LoadingSkeleton variant="card" count={1} className="grid-cols-1" />
+            <div className="mt-4">
+              <LoadingSkeleton variant="text" count={3} />
+            </div>
+          </div>
+        </div>
       </div>
     )
   }
@@ -880,8 +890,8 @@ function PersonasSection({
       ) : (
         <BeaconEmptyState
           icon={<UserCircle className="w-5 h-5" />}
-          title="No active personas"
-          description="Add personas to target your prompt library."
+          title="No custom personas added yet"
+          description="Auto-generated personas are active."
           className="py-10 mb-4"
         />
       )}
@@ -1014,7 +1024,7 @@ function PromptLibrarySection({
               ))}
             </div>
           ) : (
-            <p className="text-xs text-slate-400 py-3">No starred prompts. Star important prompts from simulation results.</p>
+            <p className="text-xs text-slate-400 py-3">Add custom prompts to track brand-specific searches.</p>
           )}
         </div>
 
