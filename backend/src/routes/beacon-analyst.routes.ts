@@ -1,6 +1,8 @@
 import { Router, Response } from 'express'
 import prisma from '../lib/db'
 import { authenticate, AuthRequest } from '../middleware/auth.middleware'
+import { validate } from '../middleware/validation.middleware'
+import { CompanyIdParams, AskAnalystBody } from '../validators/beacon.validators'
 import { getPlatformLabel } from '../lib/platforms'
 
 const router = Router()
@@ -377,7 +379,10 @@ async function handleGenericQuestion(companyId: string, question: string, days: 
 // ---------------------------------------------------------------------------
 // POST /beacon-analyst/:companyId/ask
 // ---------------------------------------------------------------------------
-router.post('/:companyId/ask', async (req: AuthRequest, res: Response) => {
+router.post(
+  '/:companyId/ask',
+  validate({ params: CompanyIdParams, body: AskAnalystBody }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const { companyId } = req.params
     const { question, context } = req.body as {
@@ -385,13 +390,9 @@ router.post('/:companyId/ask', async (req: AuthRequest, res: Response) => {
       context?: { timeRange?: number; model?: string }
     }
 
-    if (!question || typeof question !== 'string') {
-      return res.status(400).json({ error: 'question is required' })
-    }
-
     const company = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true } })
     if (!company) {
-      return res.status(404).json({ error: 'Company not found' })
+      return res.status(404).json({ error: 'Company not found', code: 'COMPANY_NOT_FOUND' })
     }
 
     const days = Math.min(Math.max(context?.timeRange || 30, 1), 365)
@@ -421,6 +422,7 @@ router.post('/:companyId/ask', async (req: AuthRequest, res: Response) => {
     console.error('Beacon Analyst error:', err)
     res.status(500).json({ error: err.message })
   }
-})
+  },
+)
 
 export default router

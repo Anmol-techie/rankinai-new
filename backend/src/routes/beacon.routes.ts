@@ -1,6 +1,18 @@
 import { Router, Response } from 'express'
 import prisma from '../lib/db'
 import { authenticate, AuthRequest } from '../middleware/auth.middleware'
+import { validate } from '../middleware/validation.middleware'
+import {
+  CompanyIdParams,
+  ActionIdParams,
+  PromptIdParams,
+  TimeRangeQuery,
+  SourcesTableQuery,
+  ActionsQuery,
+  CreateActionBody,
+  UpdateActionBody,
+  StarPromptBody,
+} from '../validators/beacon.validators'
 import { getPlatformLabel } from '../lib/platforms'
 
 const router = Router()
@@ -9,12 +21,12 @@ router.use(authenticate)
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-/** Parse shared query params: timeRange (days, default 30), model filter */
-function parseFilters(query: any): { sinceDate: Date; modelFilter?: string } {
-  const days = Math.min(Math.max(Number(query.timeRange) || 30, 1), 365)
+/** Parse validated query params into a since-date and optional model filter */
+function parseFilters(query: { timeRange: string; model: string }): { sinceDate: Date; modelFilter?: string; days: number } {
+  const days = query.timeRange === 'latest' ? 7 : Number(query.timeRange)
   const sinceDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
-  const modelFilter = typeof query.model === 'string' && query.model ? query.model : undefined
-  return { sinceDate, modelFilter }
+  const modelFilter = query.model !== 'all' ? query.model : undefined
+  return { sinceDate, modelFilter, days }
 }
 
 function buildSimWhere(companyId: string, sinceDate: Date, modelFilter?: string) {
@@ -23,6 +35,16 @@ function buildSimWhere(companyId: string, sinceDate: Date, modelFilter?: string)
     createdAt: { gte: sinceDate },
     ...(modelFilter ? { aiModel: modelFilter } : {}),
   }
+}
+
+/** Verify company exists; returns 404 if not found, null otherwise */
+async function requireCompany(companyId: string, res: Response): Promise<boolean> {
+  const company = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true } })
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'COMPANY_NOT_FOUND' })
+    return false
+  }
+  return true
 }
 
 const isDiscovery = (cat?: string | null) => (cat || '').toLowerCase() === 'discovery'
@@ -39,10 +61,14 @@ const PRESENCE_SCORE: Record<string, number> = {
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/overview-kpis
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/overview-kpis', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/overview-kpis',
+  validate({ params: CompanyIdParams, query: TimeRangeQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { sinceDate, modelFilter } = parseFilters(req.query)
+    if (!(await requireCompany(companyId, res))) return
+
+    const { sinceDate, modelFilter } = parseFilters(req.query as any)
     const where = buildSimWhere(companyId, sinceDate, modelFilter)
 
     const sims = await prisma.simulation.findMany({
@@ -82,18 +108,20 @@ router.get('/company/:companyId/overview-kpis', async (req: AuthRequest, res: Re
       citationCount,
       totalSimulations: totalDiscovery,
     })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/what-changed
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/what-changed', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/what-changed',
+  validate({ params: CompanyIdParams, query: TimeRangeQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { sinceDate, modelFilter } = parseFilters(req.query)
+    if (!(await requireCompany(companyId, res))) return
+
+    const { sinceDate, modelFilter, days } = parseFilters(req.query as any)
 
     // Current period
     const currentWhere = buildSimWhere(companyId, sinceDate, modelFilter)
@@ -103,7 +131,6 @@ router.get('/company/:companyId/what-changed', async (req: AuthRequest, res: Res
     })
 
     // Previous period (same duration, shifted back)
-    const days = Math.max(Number(req.query.timeRange) || 30, 1)
     const prevEnd = sinceDate
     const prevStart = new Date(prevEnd.getTime() - days * 24 * 60 * 60 * 1000)
     const prevSims = await prisma.simulation.findMany({
@@ -118,10 +145,10 @@ router.get('/company/:companyId/what-changed', async (req: AuthRequest, res: Res
     const calcMetrics = (sims: typeof currentSims) => {
       const disc = sims.filter(s => isDiscovery(s.prompt?.category))
       const total = disc.length
-      const mentioned = disc.filter(s => s.mentionsCompany).length
+      const mentionedCount = disc.filter(s => s.mentionsCompany).length
       const first = disc.filter(s => s.recommendationPosition === 1).length
       return {
-        visibilityRate: total > 0 ? (mentioned / total) * 100 : 0,
+        visibilityRate: total > 0 ? (mentionedCount / total) * 100 : 0,
         firstChoiceRate: total > 0 ? (first / total) * 100 : 0,
         total,
       }
@@ -146,17 +173,18 @@ router.get('/company/:companyId/what-changed', async (req: AuthRequest, res: Res
         firstChoiceRate: Number((current.firstChoiceRate - previous.firstChoiceRate).toFixed(1)),
       },
     })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/priority-alerts
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/priority-alerts', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/priority-alerts',
+  validate({ params: CompanyIdParams }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
+    if (!(await requireCompany(companyId, res))) return
 
     const alerts = await prisma.alert.findMany({
       where: { companyId, isDismissed: false },
@@ -165,18 +193,20 @@ router.get('/company/:companyId/priority-alerts', async (req: AuthRequest, res: 
     })
 
     res.json({ alerts })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/starred-prompts
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/starred-prompts', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/starred-prompts',
+  validate({ params: CompanyIdParams, query: TimeRangeQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { sinceDate, modelFilter } = parseFilters(req.query)
+    if (!(await requireCompany(companyId, res))) return
+
+    const { sinceDate, modelFilter } = parseFilters(req.query as any)
 
     const prompts = await prisma.prompt.findMany({
       where: { companyId, starred: true, isActive: true },
@@ -195,8 +225,8 @@ router.get('/company/:companyId/starred-prompts', async (req: AuthRequest, res: 
           orderBy: { createdAt: 'desc' },
           take: 20,
         })
-        const mentioned = sims.filter(s => s.mentionsCompany).length
-        const visibilityRate = sims.length > 0 ? (mentioned / sims.length) * 100 : 0
+        const mentionedCount = sims.filter(s => s.mentionsCompany).length
+        const visibilityRate = sims.length > 0 ? (mentionedCount / sims.length) * 100 : 0
         return {
           id: p.id,
           promptText: p.promptText,
@@ -210,18 +240,20 @@ router.get('/company/:companyId/starred-prompts', async (req: AuthRequest, res: 
     )
 
     res.json({ starredPrompts: results })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/model-snapshot
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/model-snapshot', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/model-snapshot',
+  validate({ params: CompanyIdParams, query: TimeRangeQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { sinceDate, modelFilter } = parseFilters(req.query)
+    if (!(await requireCompany(companyId, res))) return
+
+    const { sinceDate, modelFilter } = parseFilters(req.query as any)
     const where = buildSimWhere(companyId, sinceDate, modelFilter)
 
     const sims = await prisma.simulation.findMany({
@@ -256,17 +288,18 @@ router.get('/company/:companyId/model-snapshot', async (req: AuthRequest, res: R
     models.sort((a, b) => b.visibilityRate - a.visibilityRate)
 
     res.json({ models })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/top-action
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/top-action', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/top-action',
+  validate({ params: CompanyIdParams }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
+    if (!(await requireCompany(companyId, res))) return
 
     const action = await prisma.action.findFirst({
       where: { companyId, status: 'open' },
@@ -274,23 +307,23 @@ router.get('/company/:companyId/top-action', async (req: AuthRequest, res: Respo
     })
 
     res.json({ topAction: action })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/discovery
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/discovery', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/discovery',
+  validate({ params: CompanyIdParams, query: TimeRangeQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { sinceDate, modelFilter } = parseFilters(req.query)
+    if (!(await requireCompany(companyId, res))) return
+
+    const { sinceDate, modelFilter } = parseFilters(req.query as any)
 
     const sims = await prisma.simulation.findMany({
-      where: {
-        ...buildSimWhere(companyId, sinceDate, modelFilter),
-      },
+      where: buildSimWhere(companyId, sinceDate, modelFilter),
       include: { prompt: { select: { category: true, topic: true } } },
     })
 
@@ -326,18 +359,20 @@ router.get('/company/:companyId/discovery', async (req: AuthRequest, res: Respon
       qualityBreakdown,
       totalSimulations: discovery.length,
     })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/comparison
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/comparison', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/comparison',
+  validate({ params: CompanyIdParams, query: TimeRangeQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { sinceDate, modelFilter } = parseFilters(req.query)
+    if (!(await requireCompany(companyId, res))) return
+
+    const { sinceDate, modelFilter } = parseFilters(req.query as any)
 
     const [company, competitors, sims] = await Promise.all([
       prisma.company.findUnique({ where: { id: companyId }, select: { name: true } }),
@@ -348,19 +383,18 @@ router.get('/company/:companyId/comparison', async (req: AuthRequest, res: Respo
       }),
     ])
 
-    if (!company) return res.status(404).json({ error: 'Company not found' })
-
+    // company existence already checked by requireCompany above
     const discovery = sims.filter(s => isDiscovery(s.prompt?.category))
     const totalSims = discovery.length
 
     // Build competitor stats
     const stats = new Map<string, { mentions: number; first: number; posSum: number; posCount: number }>()
-    stats.set(company.name, { mentions: 0, first: 0, posSum: 0, posCount: 0 })
+    stats.set(company!.name, { mentions: 0, first: 0, posSum: 0, posCount: 0 })
     competitors.forEach(c => stats.set(c.name, { mentions: 0, first: 0, posSum: 0, posCount: 0 }))
 
     for (const sim of discovery) {
       if (sim.mentionsCompany) {
-        const s = stats.get(company.name)!
+        const s = stats.get(company!.name)!
         s.mentions++
         if (sim.recommendationPosition === 1) s.first++
         if (sim.recommendationPosition != null) { s.posSum += sim.recommendationPosition; s.posCount++ }
@@ -380,7 +414,7 @@ router.get('/company/:companyId/comparison', async (req: AuthRequest, res: Respo
 
     const rankings = Array.from(stats.entries()).map(([name, s]) => ({
       name,
-      isYou: name === company.name,
+      isYou: name === company!.name,
       visibilityRate: totalSims > 0 ? Number(((s.mentions / totalSims) * 100).toFixed(1)) : 0,
       firstChoiceRate: totalSims > 0 ? Number(((s.first / totalSims) * 100).toFixed(1)) : 0,
       avgPosition: s.posCount > 0 ? Number((s.posSum / s.posCount).toFixed(1)) : null,
@@ -390,18 +424,20 @@ router.get('/company/:companyId/comparison', async (req: AuthRequest, res: Respo
     rankings.forEach((r, i) => (r as any).rank = i + 1)
 
     res.json({ rankings, totalSimulations: totalSims })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/trust
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/trust', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/trust',
+  validate({ params: CompanyIdParams, query: TimeRangeQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { sinceDate, modelFilter } = parseFilters(req.query)
+    if (!(await requireCompany(companyId, res))) return
+
+    const { sinceDate, modelFilter } = parseFilters(req.query as any)
 
     const sims = await prisma.simulation.findMany({
       where: buildSimWhere(companyId, sinceDate, modelFilter),
@@ -435,17 +471,18 @@ router.get('/company/:companyId/trust', async (req: AuthRequest, res: Response) 
       trustSimulations: trustSims.length,
       comparisonSimulations: compSims.length,
     })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/sources/summary
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/sources/summary', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/sources/summary',
+  validate({ params: CompanyIdParams }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
+    if (!(await requireCompany(companyId, res))) return
 
     const sources = await prisma.citationSource.findMany({ where: { companyId } })
 
@@ -466,17 +503,18 @@ router.get('/company/:companyId/sources/summary', async (req: AuthRequest, res: 
     }
 
     res.json({ totalSources, totalCitations, byMediaType, byTrustTier, byMention })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/sources/gaps
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/sources/gaps', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/sources/gaps',
+  validate({ params: CompanyIdParams }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
+    if (!(await requireCompany(companyId, res))) return
 
     // Find sources cited by AI but where company is not mentioned
     const gaps = await prisma.citationSource.findMany({
@@ -500,22 +538,20 @@ router.get('/company/:companyId/sources/gaps', async (req: AuthRequest, res: Res
         citationCount: g.citationCount,
       })),
     })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/sources/table
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/sources/table', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/sources/table',
+  validate({ params: CompanyIdParams, query: SourcesTableQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const limit = Math.min(Number(req.query.limit) || 50, 200)
-    const offset = Math.max(Number(req.query.offset) || 0, 0)
-    const mediaType = req.query.mediaType as string | undefined
-    const trustTier = req.query.trustTier as string | undefined
-    const sortBy = (req.query.sortBy as string) || 'citationCount'
+    if (!(await requireCompany(companyId, res))) return
+
+    const { limit, offset, mediaType, trustTier, sortBy } = req.query as any
 
     const where: any = { companyId }
     if (mediaType) where.mediaType = mediaType.toUpperCase()
@@ -547,18 +583,20 @@ router.get('/company/:companyId/sources/table', async (req: AuthRequest, res: Re
       limit,
       offset,
     })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // GET /beacon/company/:companyId/actions
 // ---------------------------------------------------------------------------
-router.get('/company/:companyId/actions', async (req: AuthRequest, res: Response) => {
-  try {
+router.get(
+  '/company/:companyId/actions',
+  validate({ params: CompanyIdParams, query: ActionsQuery }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const status = (req.query.status as string) || 'open'
+    if (!(await requireCompany(companyId, res))) return
+
+    const { status } = req.query as any
 
     const actions = await prisma.action.findMany({
       where: { companyId, ...(status !== 'all' ? { status } : {}) },
@@ -566,45 +604,43 @@ router.get('/company/:companyId/actions', async (req: AuthRequest, res: Response
     })
 
     res.json({ actions })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // POST /beacon/company/:companyId/actions
 // ---------------------------------------------------------------------------
-router.post('/company/:companyId/actions', async (req: AuthRequest, res: Response) => {
-  try {
+router.post(
+  '/company/:companyId/actions',
+  validate({ params: CompanyIdParams, body: CreateActionBody }),
+  async (req: AuthRequest, res: Response) => {
     const { companyId } = req.params
-    const { priority, title, reason, impactArea, evidenceType } = req.body
+    if (!(await requireCompany(companyId, res))) return
 
-    if (!title || !reason) {
-      return res.status(400).json({ error: 'title and reason are required' })
-    }
+    const { priority, title, reason, impactArea, evidenceType } = req.body
 
     const action = await prisma.action.create({
       data: {
         companyId,
-        priority: priority || 'MEDIUM',
+        priority,
         title,
         reason,
-        impactArea: impactArea || 'general',
-        evidenceType: evidenceType || 'manual',
+        impactArea,
+        evidenceType,
       },
     })
 
     res.status(201).json({ action })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // PATCH /beacon/company/:companyId/actions/:actionId
 // ---------------------------------------------------------------------------
-router.patch('/company/:companyId/actions/:actionId', async (req: AuthRequest, res: Response) => {
-  try {
+router.patch(
+  '/company/:companyId/actions/:actionId',
+  validate({ params: ActionIdParams, body: UpdateActionBody }),
+  async (req: AuthRequest, res: Response) => {
     const { actionId } = req.params
     const { status, title, reason, priority } = req.body
 
@@ -623,28 +659,26 @@ router.patch('/company/:companyId/actions/:actionId', async (req: AuthRequest, r
     })
 
     res.json({ action })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 // ---------------------------------------------------------------------------
 // PATCH /beacon/prompts/:promptId/star
 // ---------------------------------------------------------------------------
-router.patch('/prompts/:promptId/star', async (req: AuthRequest, res: Response) => {
-  try {
+router.patch(
+  '/prompts/:promptId/star',
+  validate({ params: PromptIdParams, body: StarPromptBody }),
+  async (req: AuthRequest, res: Response) => {
     const { promptId } = req.params
     const { starred } = req.body
 
     const prompt = await prisma.prompt.update({
       where: { id: promptId },
-      data: { starred: typeof starred === 'boolean' ? starred : true },
+      data: { starred },
     })
 
     res.json({ prompt: { id: prompt.id, starred: prompt.starred } })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-})
+  },
+)
 
 export default router
