@@ -116,6 +116,14 @@ const CHIP_OPTIONS: ChipFilter[] = ['All', 'Tracked', 'Auto', 'New This Week']
 export default function BeaconCompetitorsPage() {
   const { id: companyId } = useParams<{ id: string }>()
 
+  const { timeRange, model } = useBeaconFilters()
+
+  // Build query params from shared filters
+  const filterParams = new URLSearchParams()
+  if (timeRange !== '7d') filterParams.set('timeRange', timeRange)
+  if (model !== 'All Models') filterParams.set('model', model)
+  const qs = filterParams.toString() ? `?${filterParams}` : ''
+
   const [chipFilter, setChipFilter] = useState<string[]>(['All'])
   const [expanded, setExpanded] = useState(false)
   const [selectedCompetitor, setSelectedCompetitor] = useState<CompetitorRanking | null>(null)
@@ -123,26 +131,26 @@ export default function BeaconCompetitorsPage() {
   // ---- Data fetching ----
 
   const { data: leaderboard, isLoading: lbLoading } = useQuery({
-    queryKey: ['leaderboard', companyId],
-    queryFn: () => api.get(`/leaderboard/company/${companyId}`).then(r => r.data as LeaderboardData),
+    queryKey: ['leaderboard', companyId, timeRange, model],
+    queryFn: () => api.get(`/leaderboard/company/${companyId}${qs}`).then(r => r.data as LeaderboardData),
     enabled: !!companyId,
   })
 
   const { data: headToHead, isLoading: h2hLoading } = useQuery({
-    queryKey: ['headToHead', companyId],
-    queryFn: () => api.get(`/leaderboard/company/${companyId}/head-to-head`).then(r => r.data as HeadToHeadEntry[]),
+    queryKey: ['headToHead', companyId, timeRange, model],
+    queryFn: () => api.get(`/leaderboard/company/${companyId}/head-to-head${qs}`).then(r => r.data as HeadToHeadEntry[]),
     enabled: !!companyId,
   })
 
   const { data: discovered, isLoading: discLoading } = useQuery({
-    queryKey: ['discovered', companyId],
-    queryFn: () => api.get(`/leaderboard/company/${companyId}/discovered`).then(r => r.data as DiscoveredCompetitor[]),
+    queryKey: ['discovered', companyId, timeRange, model],
+    queryFn: () => api.get(`/leaderboard/company/${companyId}/discovered${qs}`).then(r => r.data as DiscoveredCompetitor[]),
     enabled: !!companyId,
   })
 
   const { data: comparison } = useQuery({
-    queryKey: ['comparison', companyId],
-    queryFn: () => api.get(`/beacon/company/${companyId}/comparison`).then(r => r.data),
+    queryKey: ['comparison', companyId, timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/comparison${qs}`).then(r => r.data),
     enabled: !!companyId,
   })
 

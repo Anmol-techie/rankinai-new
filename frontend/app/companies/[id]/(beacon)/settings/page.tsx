@@ -28,6 +28,7 @@ import {
   Bell,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { ConfirmationModal } from '@/components/beacon/confirmation-modal'
 import { InlineWarning } from '@/components/beacon/inline-warning'
@@ -401,6 +402,7 @@ function BrandProfileSection({
   brandHub?: BrandHub
   queryClient: ReturnType<typeof useQueryClient>
 }) {
+  const { showToast } = useToast()
   const [about, setAbout] = useState(brandHub?.about ?? '')
   const [valueProps, setValueProps] = useState<string[]>(brandHub?.valueProps ?? [])
   const [productLines, setProductLines] = useState<string[]>(brandHub?.productLines ?? [])
@@ -438,6 +440,7 @@ function BrandProfileSection({
         brandTerms: { preferred: preferredTerms, banned: bannedTerms },
       })
       queryClient.invalidateQueries({ queryKey: ['brand-hub', companyId] })
+      showToast('success', 'Changes Saved', 'Brand profile has been updated.')
     } catch (e) {
       console.error('Save failed:', e)
     } finally {
@@ -549,6 +552,7 @@ function MarketLocationSection({
   brandHub?: BrandHub
   queryClient: ReturnType<typeof useQueryClient>
 }) {
+  const { showToast } = useToast()
   const loc = brandHub?.locationSettings
   const [scope, setScope] = useState(loc?.isLocationBased ? 'Local' : 'Global')
   const [country, setCountry] = useState(loc?.serviceAreas?.[0] ?? '')
@@ -571,6 +575,7 @@ function MarketLocationSection({
         },
       })
       queryClient.invalidateQueries({ queryKey: ['brand-hub', companyId] })
+      showToast('success', 'Changes Saved', 'Market & location settings updated.')
       setShowWarning(true)
     } catch (e) {
       console.error('Save failed:', e)
@@ -927,6 +932,7 @@ function PromptLibrarySection({
   company?: Company
   queryClient: ReturnType<typeof useQueryClient>
 }) {
+  const { showToast } = useToast()
   const [confirmRegenerate, setConfirmRegenerate] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
 
@@ -947,6 +953,7 @@ function PromptLibrarySection({
     try {
       await api.patch(`/beacon/prompts/${promptId}/star`, { starred: !starred })
       queryClient.invalidateQueries({ queryKey: ['company', companyId] })
+      showToast('success', starred ? 'Prompt Unstarred' : 'Prompt Starred', starred ? 'Prompt removed from starred list.' : 'Prompt added to starred list.')
     } catch (e) {
       console.error('Star toggle failed:', e)
     }
@@ -1077,6 +1084,7 @@ function RunScheduleSection({
   schedule?: ScheduleSettings
   queryClient: ReturnType<typeof useQueryClient>
 }) {
+  const { showToast } = useToast()
   const [enabled, setEnabled] = useState(schedule?.scheduleEnabled ?? false)
   const [frequency, setFrequency] = useState(schedule?.scheduleFrequency ?? 'WEEKLY')
   const [timezone, setTimezone] = useState(schedule?.scheduleTimezone ?? 'UTC')
@@ -1095,6 +1103,7 @@ function RunScheduleSection({
     try {
       await api.put(`/scheduler/company/${companyId}`, { enabled, frequency, models })
       queryClient.invalidateQueries({ queryKey: ['schedule', companyId] })
+      showToast('success', 'Changes Saved', 'Schedule settings updated.')
     } catch (e) {
       console.error('Save failed:', e)
     } finally {
@@ -1246,6 +1255,7 @@ function ModelsProvidersSection({
   schedule?: ScheduleSettings
   queryClient: ReturnType<typeof useQueryClient>
 }) {
+  const { showToast } = useToast()
   const [enabledModels, setEnabledModels] = useState<string[]>(schedule?.scheduleModels ?? ['gpt-4.1-2025-04-14'])
   const [samplingMode, setSamplingMode] = useState('balanced')
   const [saving, setSaving] = useState(false)
@@ -1266,6 +1276,7 @@ function ModelsProvidersSection({
       })
       queryClient.invalidateQueries({ queryKey: ['schedule', companyId] })
       queryClient.invalidateQueries({ queryKey: ['beacon', companyId, 'model-snapshot'] })
+      showToast('success', 'Changes Saved', 'Model configuration updated.')
     } catch (e) {
       console.error('Save failed:', e)
     } finally {

@@ -19,6 +19,7 @@ import {
   ArrowUpRight,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { useBeaconFilters } from '@/stores/beacon-filters'
 import { SummaryStrip } from '@/components/beacon/summary-strip'
 import { FilterBar } from '@/components/beacon/filter-bar'
 import { FilterDropdown } from '@/components/beacon/filter-dropdown'
@@ -123,6 +124,7 @@ function suggestedAction(gap: SourceGap): string {
 export default function BeaconSourcesPage() {
   const params = useParams()
   const companyId = params.id as string
+  const { timeRange: globalTimeRange, model: globalModel } = useBeaconFilters()
 
   // Filters
   const [timeRange, setTimeRange] = useState('30')
@@ -146,27 +148,38 @@ export default function BeaconSourcesPage() {
   // ---------------------------------------------------------------------------
 
   const summaryQ = useQuery({
-    queryKey: ['beacon-sources-summary', companyId],
-    queryFn: () => api.get(`/beacon/company/${companyId}/sources/summary`).then(r => r.data as SourceSummary),
+    queryKey: ['beacon-sources-summary', companyId, globalTimeRange, globalModel],
+    queryFn: () => {
+      const p = new URLSearchParams()
+      if (globalModel !== 'All Models') p.set('model', globalModel)
+      const qs = p.toString()
+      return api.get(`/beacon/company/${companyId}/sources/summary${qs ? `?${qs}` : ''}`).then(r => r.data as SourceSummary)
+    },
     enabled: !!companyId,
   })
 
   const tableQ = useQuery({
-    queryKey: ['beacon-sources-table', companyId, timeRange, sourceType, sortField],
+    queryKey: ['beacon-sources-table', companyId, timeRange, sourceType, sortField, globalTimeRange, globalModel],
     queryFn: () => {
       const p = new URLSearchParams()
       p.set('limit', '100')
       p.set('sortBy', sortField === 'shareOfVoice' ? 'share' : 'citationCount')
       if (sourceType !== 'All') p.set('mediaType', sourceType)
       if (timeRange !== 'all') p.set('timeRange', timeRange)
+      if (globalModel !== 'All Models') p.set('model', globalModel)
       return api.get(`/beacon/company/${companyId}/sources/table?${p}`).then(r => r.data as { sources: SourceRow[]; total: number })
     },
     enabled: !!companyId,
   })
 
   const gapsQ = useQuery({
-    queryKey: ['beacon-sources-gaps', companyId],
-    queryFn: () => api.get(`/beacon/company/${companyId}/sources/gaps`).then(r => r.data as { gaps: SourceGap[] }),
+    queryKey: ['beacon-sources-gaps', companyId, globalTimeRange, globalModel],
+    queryFn: () => {
+      const p = new URLSearchParams()
+      if (globalModel !== 'All Models') p.set('model', globalModel)
+      const qs = p.toString()
+      return api.get(`/beacon/company/${companyId}/sources/gaps${qs ? `?${qs}` : ''}`).then(r => r.data as { gaps: SourceGap[] })
+    },
     enabled: !!companyId,
   })
 
@@ -559,6 +572,7 @@ export default function BeaconSourcesPage() {
             columns={gapColumns}
             data={filteredGaps}
             keyExtractor={(row) => row.id}
+            onRowClick={(row) => setSelectedSource({ ...row, rank: 0, shareOfVoice: 0, weightedShare: 0, mentionStatus: 'UNDETECTED', lastCitedAt: null } as SourceRow)}
           />
         )}
       </div>

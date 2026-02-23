@@ -354,22 +354,28 @@ export default function BeaconPerformancePage() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [selectedRow, setSelectedRow] = useState<any>(null)
 
+  // Build shared query string from global filters
+  const fp = new URLSearchParams()
+  if (timeRange !== '7d') fp.set('timeRange', timeRange)
+  if (model !== 'All Models') fp.set('model', model)
+  const qs = fp.toString() ? '?' + fp : ''
+
   // Queries
   const discoveryQuery = useQuery({
-    queryKey: ['beacon', 'discovery', companyId],
-    queryFn: () => api.get(`/beacon/company/${companyId}/discovery`).then(r => r.data),
+    queryKey: ['beacon', 'discovery', companyId, timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/discovery${qs}`).then(r => r.data),
     enabled: activeTab === 'discovery',
   })
 
   const comparisonQuery = useQuery({
-    queryKey: ['beacon', 'comparison', companyId],
-    queryFn: () => api.get(`/beacon/company/${companyId}/comparison`).then(r => r.data),
+    queryKey: ['beacon', 'comparison', companyId, timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/comparison${qs}`).then(r => r.data),
     enabled: activeTab === 'comparison',
   })
 
   const trustQuery = useQuery({
-    queryKey: ['beacon', 'trust', companyId],
-    queryFn: () => api.get(`/beacon/company/${companyId}/trust`).then(r => r.data),
+    queryKey: ['beacon', 'trust', companyId, timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/trust${qs}`).then(r => r.data),
     enabled: activeTab === 'trust',
   })
 

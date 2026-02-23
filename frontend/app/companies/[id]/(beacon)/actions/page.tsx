@@ -25,6 +25,8 @@ import {
   ClipboardList,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { useBeaconFilters } from '@/stores/beacon-filters'
+import { useToast } from '@/hooks/use-toast'
 import { SummaryStrip } from '@/components/beacon/summary-strip'
 import { FilterBar } from '@/components/beacon/filter-bar'
 import { FilterDropdown } from '@/components/beacon/filter-dropdown'
@@ -80,6 +82,14 @@ export default function BeaconActionsPage() {
   const params = useParams<{ id: string }>()
   const companyId = params.id
   const queryClient = useQueryClient()
+  const { timeRange, model } = useBeaconFilters()
+  const { showToast } = useToast()
+
+  // Build query params from shared filters
+  const filterParams = new URLSearchParams()
+  if (timeRange !== '7d') filterParams.set('timeRange', timeRange)
+  if (model !== 'All Models') filterParams.set('model', model)
+  const qs = filterParams.toString() ? `?${filterParams}` : ''
 
   // Filters
   const [priorityFilter, setPriorityFilter] = useState('All')
@@ -96,8 +106,8 @@ export default function BeaconActionsPage() {
 
   // ── Queries ─────────────────────────────────────────────────────────
   const actionsQuery = useQuery<{ actions: Action[] }>({
-    queryKey: ['beacon', companyId, 'actions', 'all'],
-    queryFn: () => api.get(`/beacon/company/${companyId}/actions?status=all`).then(r => r.data),
+    queryKey: ['beacon', companyId, 'actions', 'all', timeRange, model],
+    queryFn: () => api.get(`/beacon/company/${companyId}/actions?status=all${qs ? '&' + filterParams.toString() : ''}`).then(r => r.data),
   })
 
   // ── Mutations ───────────────────────────────────────────────────────
@@ -107,6 +117,7 @@ export default function BeaconActionsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['beacon', companyId, 'actions'] })
       queryClient.invalidateQueries({ queryKey: ['beacon', companyId, 'top-action'] })
+      showToast('success', 'Action Updated', 'Action status has been updated.')
     },
   })
 
@@ -148,6 +159,7 @@ export default function BeaconActionsPage() {
   function copyBrief(action: Action) {
     const brief = `[${action.priority}] ${action.title}\n\nWhy: ${action.reason}\nImpact Area: ${action.impactArea}\nEvidence: ${action.evidenceType}`
     navigator.clipboard.writeText(brief)
+    showToast('success', 'Brief Copied', 'Action brief copied to clipboard.')
   }
 
   // ── Loading / Empty ─────────────────────────────────────────────────
