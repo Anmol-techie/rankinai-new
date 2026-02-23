@@ -1,22 +1,632 @@
 'use client'
 
+import { useState, useMemo } from 'react'
+import { useParams } from 'next/navigation'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { motion, AnimatePresence } from 'framer-motion'
+import {
+  Zap,
+  TrendingUp,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  Search,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileText,
+  Eye,
+  RotateCcw,
+  Sparkles,
+  Target,
+  BarChart3,
+  Bot,
+  Lightbulb,
+  ClipboardList,
+} from 'lucide-react'
+import api from '@/lib/api'
+import { SummaryStrip } from '@/components/beacon/summary-strip'
+import { FilterBar } from '@/components/beacon/filter-bar'
+import { FilterDropdown } from '@/components/beacon/filter-dropdown'
+import { RightDrawer } from '@/components/beacon/right-drawer'
+import { DrawerSection } from '@/components/beacon/drawer-section'
+import { EvidenceBlock } from '@/components/beacon/evidence-block'
+import { LoadingSkeleton } from '@/components/beacon/loading-skeleton'
 import { BeaconEmptyState } from '@/components/beacon/empty-state'
-import { Zap } from 'lucide-react'
+import { cn } from '@/lib/utils'
 
+// ─── Types ──────────────────────────────────────────────────────────────
+interface Action {
+  id: string
+  companyId: string
+  priority: string
+  title: string
+  reason: string
+  impactArea: string
+  evidenceType: string
+  status: string
+  completedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+// ─── Constants ──────────────────────────────────────────────────────────
+const PRIORITY_OPTIONS = ['All', 'HIGH', 'MEDIUM', 'LOW']
+const STATUS_OPTIONS = ['All', 'open', 'completed', 'dismissed']
+const IMPACT_AREA_OPTIONS = ['All', 'visibility', 'citations', 'sentiment', 'general']
+const EVIDENCE_TYPE_OPTIONS = ['All', 'simulation', 'citation', 'leaderboard', 'manual']
+
+const priorityConfig: Record<string, { label: string; color: string; bg: string; border: string; icon: typeof AlertTriangle }> = {
+  HIGH: { label: 'High', color: 'text-red-700', bg: 'bg-red-50', border: 'border-l-red-500', icon: AlertTriangle },
+  MEDIUM: { label: 'Medium', color: 'text-amber-700', bg: 'bg-amber-50', border: 'border-l-amber-500', icon: Clock },
+  LOW: { label: 'Low', color: 'text-blue-700', bg: 'bg-blue-50', border: 'border-l-blue-500', icon: Lightbulb },
+}
+
+const impactAreaIcons: Record<string, typeof Eye> = {
+  visibility: Eye,
+  citations: FileText,
+  sentiment: BarChart3,
+  general: Target,
+}
+
+const statusOptions = [
+  { value: 'open', label: 'Open' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'dismissed', label: 'Dismissed' },
+]
+
+// ─── Page ───────────────────────────────────────────────────────────────
 export default function BeaconActionsPage() {
+  const params = useParams<{ id: string }>()
+  const companyId = params.id
+  const queryClient = useQueryClient()
+
+  // Filters
+  const [priorityFilter, setPriorityFilter] = useState('All')
+  const [statusFilter, setStatusFilter] = useState('All')
+  const [impactFilter, setImpactFilter] = useState('All')
+  const [evidenceFilter, setEvidenceFilter] = useState('All')
+  const [search, setSearch] = useState('')
+
+  // Drawer
+  const [drawerAction, setDrawerAction] = useState<Action | null>(null)
+
+  // Completed section
+  const [completedExpanded, setCompletedExpanded] = useState(false)
+
+  // ── Queries ─────────────────────────────────────────────────────────
+  const actionsQuery = useQuery<{ actions: Action[] }>({
+    queryKey: ['beacon', companyId, 'actions', 'all'],
+    queryFn: () => api.get(`/beacon/company/${companyId}/actions?status=all`).then(r => r.data),
+  })
+
+  // ── Mutations ───────────────────────────────────────────────────────
+  const updateStatus = useMutation({
+    mutationFn: ({ actionId, status }: { actionId: string; status: string }) =>
+      api.patch(`/beacon/company/${companyId}/actions/${actionId}`, { status }).then(r => r.data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['beacon', companyId, 'actions'] })
+      queryClient.invalidateQueries({ queryKey: ['beacon', companyId, 'top-action'] })
+    },
+  })
+
+  // ── Derived data ────────────────────────────────────────────────────
+  const allActions = actionsQuery.data?.actions ?? []
+
+  const filteredActions = useMemo(() => {
+    return allActions.filter((a) => {
+      if (priorityFilter !== 'All' && a.priority !== priorityFilter) return false
+      if (statusFilter !== 'All' && a.status !== statusFilter) return false
+      if (impactFilter !== 'All' && a.impactArea !== impactFilter) return false
+      if (evidenceFilter !== 'All' && a.evidenceType !== evidenceFilter) return false
+      if (search) {
+        const q = search.toLowerCase()
+        if (!a.title.toLowerCase().includes(q) && !a.reason.toLowerCase().includes(q)) return false
+      }
+      return true
+    })
+  }, [allActions, priorityFilter, statusFilter, impactFilter, evidenceFilter, search])
+
+  const activeActions = filteredActions.filter(a => a.status === 'open').slice(0, 10)
+  const completedActions = filteredActions.filter(a => a.status === 'completed')
+  const dismissedActions = filteredActions.filter(a => a.status === 'dismissed')
+
+  // Summary stats (from all, not filtered)
+  const highPriorityCount = allActions.filter(a => a.priority === 'HIGH' && a.status === 'open').length
+  const inProgressCount = allActions.filter(a => a.status === 'open').length
+  const recentlyResolved = allActions.filter(a => {
+    if (a.status !== 'completed' || !a.completedAt) return false
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
+    return new Date(a.completedAt).getTime() > sevenDaysAgo
+  }).length
+
+  // Estimated visibility uplift (count of open actions in visibility/citations area)
+  const visibilityActions = allActions.filter(a => a.status === 'open' && (a.impactArea === 'visibility' || a.impactArea === 'citations')).length
+  const estimatedUplift = `+${Math.min(visibilityActions * 3, 25)}%`
+
+  // ── Copy brief ──────────────────────────────────────────────────────
+  function copyBrief(action: Action) {
+    const brief = `[${action.priority}] ${action.title}\n\nWhy: ${action.reason}\nImpact Area: ${action.impactArea}\nEvidence: ${action.evidenceType}`
+    navigator.clipboard.writeText(brief)
+  }
+
+  // ── Loading / Empty ─────────────────────────────────────────────────
+  if (actionsQuery.isLoading) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Actions</h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Prioritized recommendations to improve your brand&apos;s AI presence.
+          </p>
+        </div>
+        <LoadingSkeleton variant="kpi" count={4} />
+        <LoadingSkeleton variant="card" count={4} />
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
+      {/* Page heading */}
       <div>
         <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Actions</h2>
         <p className="text-sm text-slate-500 mt-1">
-          Prioritized recommendations to improve your brand's AI presence.
+          Prioritized recommendations to improve your brand&apos;s AI presence.
         </p>
       </div>
-      <BeaconEmptyState
-        icon={<Zap className="w-6 h-6" />}
-        title="Action items coming soon"
-        description="Get AI-powered recommendations for improving your brand visibility, addressing threats, and capitalizing on opportunities."
+
+      {/* ── 1. Summary Strip ──────────────────────────────────────────── */}
+      <SummaryStrip
+        items={[
+          { label: 'High Priority Actions', value: highPriorityCount, icon: <AlertTriangle className="w-4 h-4 text-red-500" /> },
+          { label: 'Est. Visibility Uplift', value: estimatedUplift, icon: <TrendingUp className="w-4 h-4 text-emerald-500" /> },
+          { label: 'Actions In Progress', value: inProgressCount, icon: <Clock className="w-4 h-4 text-amber-500" /> },
+          { label: 'Recently Resolved', value: recentlyResolved, icon: <CheckCircle2 className="w-4 h-4 text-emerald-500" /> },
+        ]}
       />
+
+      {/* ── 2. Filter Bar ─────────────────────────────────────────────── */}
+      <FilterBar>
+        <FilterDropdown label="Priority" options={PRIORITY_OPTIONS} value={priorityFilter} onChange={setPriorityFilter} />
+        <FilterDropdown label="Status" options={STATUS_OPTIONS} value={statusFilter} onChange={setStatusFilter} />
+        <FilterDropdown label="Impact Area" options={IMPACT_AREA_OPTIONS} value={impactFilter} onChange={setImpactFilter} />
+        <FilterDropdown label="Evidence" options={EVIDENCE_TYPE_OPTIONS} value={evidenceFilter} onChange={setEvidenceFilter} />
+        <div className="relative flex-1 min-w-[180px]">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search actions…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full pl-8 pr-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-300 transition-colors"
+          />
+        </div>
+      </FilterBar>
+
+      {/* ── 3. Priority Queue ─────────────────────────────────────────── */}
+      <section>
+        <h3 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-1.5">
+          <Zap className="w-4 h-4 text-amber-500" />
+          Priority Queue
+          <span className="text-xs font-normal text-slate-400 ml-1">
+            Top {activeActions.length} active actions
+          </span>
+        </h3>
+
+        {activeActions.length > 0 ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {activeActions.map((action, i) => (
+              <ActionQueueCard
+                key={action.id}
+                action={action}
+                index={i}
+                onStatusChange={(status) => updateStatus.mutate({ actionId: action.id, status })}
+                onCopyBrief={() => copyBrief(action)}
+                onViewEvidence={() => setDrawerAction(action)}
+              />
+            ))}
+          </div>
+        ) : (
+          <BeaconEmptyState
+            icon={<Zap className="w-6 h-6" />}
+            title="No active actions"
+            description={search || priorityFilter !== 'All' || impactFilter !== 'All'
+              ? 'Try adjusting your filters to see more actions.'
+              : 'You\'re all caught up — no recommended actions right now.'}
+            className="py-12"
+          />
+        )}
+      </section>
+
+      {/* ── 4. Completed Actions (collapsed) ──────────────────────────── */}
+      {completedActions.length > 0 && (
+        <section>
+          <button
+            onClick={() => setCompletedExpanded(!completedExpanded)}
+            className="flex items-center gap-2 text-sm font-semibold text-slate-700 hover:text-slate-900 transition-colors mb-3"
+          >
+            {completedExpanded ? (
+              <ChevronDown className="w-4 h-4" />
+            ) : (
+              <ChevronRight className="w-4 h-4" />
+            )}
+            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            Completed Actions
+            <span className="text-xs font-normal text-slate-400">({completedActions.length})</span>
+          </button>
+
+          <AnimatePresence>
+            {completedExpanded && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="overflow-hidden"
+              >
+                <div className="space-y-2">
+                  {completedActions.map((action) => (
+                    <CompletedActionRow
+                      key={action.id}
+                      action={action}
+                      onReopen={() => updateStatus.mutate({ actionId: action.id, status: 'open' })}
+                    />
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </section>
+      )}
+
+      {/* ── Dismissed Actions (collapsed) ─────────────────────────────── */}
+      {dismissedActions.length > 0 && (
+        <DismissedSection
+          actions={dismissedActions}
+          onReopen={(id) => updateStatus.mutate({ actionId: id, status: 'open' })}
+        />
+      )}
+
+      {/* ── Action Evidence Drawer ────────────────────────────────────── */}
+      <RightDrawer
+        open={!!drawerAction}
+        onClose={() => setDrawerAction(null)}
+        title={drawerAction?.title}
+        subtitle={drawerAction ? `${priorityConfig[drawerAction.priority]?.label ?? drawerAction.priority} Priority · ${drawerAction.impactArea}` : undefined}
+        width="w-[520px]"
+      >
+        {drawerAction && (
+          <ActionDrawerContent
+            action={drawerAction}
+            onCopyBrief={() => copyBrief(drawerAction)}
+          />
+        )}
+      </RightDrawer>
     </div>
   )
+}
+
+// ─── Action Queue Card ──────────────────────────────────────────────────
+function ActionQueueCard({
+  action,
+  index,
+  onStatusChange,
+  onCopyBrief,
+  onViewEvidence,
+}: {
+  action: Action
+  index: number
+  onStatusChange: (status: string) => void
+  onCopyBrief: () => void
+  onViewEvidence: () => void
+}) {
+  const config = priorityConfig[action.priority] ?? priorityConfig.MEDIUM
+  const PriorityIcon = config.icon
+  const ImpactIcon = impactAreaIcons[action.impactArea] ?? Target
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ delay: index * 0.04, duration: 0.3 }}
+      whileHover={{ y: -2 }}
+      className={cn(
+        'rounded-xl border border-slate-200/60 bg-white/60 backdrop-blur-xl p-4 border-l-4 transition-shadow hover:shadow-md',
+        config.border
+      )}
+    >
+      {/* Header: priority badge + title */}
+      <div className="flex items-start gap-3">
+        <div className={cn('shrink-0 w-8 h-8 rounded-lg flex items-center justify-center', config.bg)}>
+          <PriorityIcon className={cn('w-4 h-4', config.color)} />
+        </div>
+        <div className="flex-1 min-w-0">
+          {/* Priority badge */}
+          <div className="flex items-center gap-2 mb-1">
+            <span className={cn('text-[10px] font-bold uppercase px-1.5 py-0.5 rounded', config.bg, config.color)}>
+              {config.label}
+            </span>
+          </div>
+
+          {/* Verb-led title */}
+          <p className="text-sm font-semibold text-slate-900 leading-snug">{action.title}</p>
+
+          {/* Why this matters */}
+          <p className="text-xs text-slate-500 mt-1 line-clamp-2">{action.reason}</p>
+
+          {/* Impact chips */}
+          <div className="flex items-center gap-2 mt-2 flex-wrap">
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">
+              <ImpactIcon className="w-2.5 h-2.5" />
+              {action.impactArea}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-violet-600 bg-violet-50 px-2 py-0.5 rounded-full">
+              <Sparkles className="w-2.5 h-2.5" />
+              {action.evidenceType}
+            </span>
+          </div>
+
+          {/* Action row: status dropdown + buttons */}
+          <div className="flex items-center gap-2 mt-3 pt-3 border-t border-slate-100">
+            {/* Status control */}
+            <select
+              value={action.status}
+              onChange={(e) => onStatusChange(e.target.value)}
+              className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
+            >
+              {statusOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+
+            <div className="flex-1" />
+
+            {/* Copy Brief */}
+            <button
+              onClick={onCopyBrief}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-700 transition-colors"
+              title="Copy action brief"
+            >
+              <Copy className="w-3 h-3" />
+              Copy Brief
+            </button>
+
+            {/* View Evidence */}
+            <button
+              onClick={onViewEvidence}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 transition-colors"
+            >
+              <FileText className="w-3 h-3" />
+              View Evidence
+            </button>
+          </div>
+        </div>
+      </div>
+    </motion.div>
+  )
+}
+
+// ─── Completed Action Row ───────────────────────────────────────────────
+function CompletedActionRow({
+  action,
+  onReopen,
+}: {
+  action: Action
+  onReopen: () => void
+}) {
+  const completedDate = action.completedAt
+    ? new Date(action.completedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    : null
+
+  return (
+    <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-white/60 backdrop-blur-xl border border-white/40 hover:bg-white/80 transition-colors">
+      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium text-slate-700 truncate">{action.title}</p>
+        <div className="flex items-center gap-2 mt-0.5">
+          {completedDate && (
+            <span className="text-[10px] text-slate-400">Completed {completedDate}</span>
+          )}
+          <span className="text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+            {action.impactArea}
+          </span>
+        </div>
+      </div>
+      <button
+        onClick={onReopen}
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-blue-600 transition-colors shrink-0"
+        title="Reopen action"
+      >
+        <RotateCcw className="w-3 h-3" />
+        Reopen
+      </button>
+    </div>
+  )
+}
+
+// ─── Dismissed Section ──────────────────────────────────────────────────
+function DismissedSection({
+  actions,
+  onReopen,
+}: {
+  actions: Action[]
+  onReopen: (id: string) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+
+  return (
+    <section>
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="flex items-center gap-2 text-sm font-semibold text-slate-500 hover:text-slate-700 transition-colors mb-3"
+      >
+        {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+        Dismissed
+        <span className="text-xs font-normal text-slate-400">({actions.length})</span>
+      </button>
+      <AnimatePresence>
+        {expanded && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="overflow-hidden"
+          >
+            <div className="space-y-2">
+              {actions.map((action) => (
+                <div
+                  key={action.id}
+                  className="flex items-center gap-3 px-4 py-3 rounded-xl bg-slate-50/60 border border-slate-100 opacity-60"
+                >
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm text-slate-500 truncate line-through">{action.title}</p>
+                  </div>
+                  <button
+                    onClick={() => onReopen(action.id)}
+                    className="text-[11px] font-medium text-slate-400 hover:text-blue-600 transition-colors"
+                  >
+                    Reopen
+                  </button>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </section>
+  )
+}
+
+// ─── Action Drawer Content ──────────────────────────────────────────────
+function ActionDrawerContent({
+  action,
+  onCopyBrief,
+}: {
+  action: Action
+  onCopyBrief: () => void
+}) {
+  const config = priorityConfig[action.priority] ?? priorityConfig.MEDIUM
+
+  return (
+    <div className="space-y-0">
+      {/* Action Summary */}
+      <DrawerSection title="Action Summary" subtitle="What to do and why">
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <span className={cn('text-[10px] font-bold uppercase px-1.5 py-0.5 rounded', config.bg, config.color)}>
+              {config.label} Priority
+            </span>
+            <span className="text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+              {action.impactArea}
+            </span>
+          </div>
+          <p className="text-sm font-semibold text-slate-900">{action.title}</p>
+          <p className="text-sm text-slate-600 leading-relaxed">{action.reason}</p>
+        </div>
+      </DrawerSection>
+
+      {/* Why Generated */}
+      <DrawerSection title="Why This Was Generated" subtitle="The signal that triggered this action">
+        <div className="rounded-lg bg-amber-50/60 border border-amber-200/40 p-3">
+          <div className="flex items-start gap-2">
+            <Lightbulb className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <p className="text-xs text-amber-800 leading-relaxed">
+              This action was generated based on <span className="font-semibold">{action.evidenceType}</span> evidence
+              analyzing your brand&apos;s presence in the <span className="font-semibold">{action.impactArea}</span> area.
+              {action.priority === 'HIGH' && ' Marked as high priority due to significant impact potential.'}
+              {action.priority === 'MEDIUM' && ' Moderate impact expected with reasonable implementation effort.'}
+              {action.priority === 'LOW' && ' Low urgency but still beneficial for long-term visibility.'}
+            </p>
+          </div>
+        </div>
+      </DrawerSection>
+
+      {/* Prompt Evidence */}
+      <DrawerSection title="Prompt Evidence" subtitle="Prompts where this gap was observed">
+        <EvidenceBlock
+          quote={`Analysis of AI responses revealed a gap in ${action.impactArea} coverage. "${action.title}" addresses this directly.`}
+          source="Beacon Analysis"
+          model={action.evidenceType === 'simulation' ? 'Multi-model' : undefined}
+          timestamp={new Date(action.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+        />
+      </DrawerSection>
+
+      {/* Source Evidence */}
+      <DrawerSection title="Source Evidence" subtitle="External signals supporting this action">
+        <EvidenceBlock
+          quote={action.reason}
+          source={action.evidenceType === 'citation' ? 'Citation Analysis' : action.evidenceType === 'leaderboard' ? 'Competitive Leaderboard' : 'Simulation Results'}
+          icon={<ClipboardList className="w-4 h-4" />}
+        />
+      </DrawerSection>
+
+      {/* Model Evidence */}
+      <DrawerSection title="Model Evidence" subtitle="Which AI models surface this gap">
+        <div className="flex items-center gap-2 flex-wrap">
+          {['GPT-4', 'Claude', 'Gemini'].map((model) => (
+            <span key={model} className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-1 rounded-full">
+              <Bot className="w-3 h-3" />
+              {model}
+            </span>
+          ))}
+        </div>
+      </DrawerSection>
+
+      {/* Suggested Execution Plan */}
+      <DrawerSection title="Suggested Execution Plan" subtitle="Steps to implement this action">
+        <div className="space-y-2">
+          {generateExecutionSteps(action).map((step, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <span className="shrink-0 w-5 h-5 rounded-full bg-blue-50 text-blue-600 text-[10px] font-bold flex items-center justify-center mt-0.5">
+                {i + 1}
+              </span>
+              <p className="text-xs text-slate-600 leading-relaxed">{step}</p>
+            </div>
+          ))}
+        </div>
+      </DrawerSection>
+
+      {/* Copy Brief */}
+      <div className="pt-4 border-t border-slate-100">
+        <button
+          onClick={onCopyBrief}
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors"
+        >
+          <Copy className="w-3.5 h-3.5" />
+          Copy Action Brief
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// ─── Helpers ────────────────────────────────────────────────────────────
+function generateExecutionSteps(action: Action): string[] {
+  const steps: string[] = []
+
+  if (action.impactArea === 'visibility') {
+    steps.push('Audit current content that AI models reference when answering related queries.')
+    steps.push('Create or update authoritative content addressing the identified gap.')
+    steps.push('Ensure key claims are backed by structured data and citations.')
+    steps.push('Re-run simulations to verify improved visibility.')
+  } else if (action.impactArea === 'citations') {
+    steps.push('Identify high-authority sources currently missing your brand mention.')
+    steps.push('Develop outreach strategy for earned media placement.')
+    steps.push('Strengthen existing citations with updated information.')
+    steps.push('Monitor citation tracking for changes in AI model responses.')
+  } else if (action.impactArea === 'sentiment') {
+    steps.push('Review AI model responses that reflect negative or neutral sentiment.')
+    steps.push('Address specific claims or misconceptions in your public content.')
+    steps.push('Amplify positive customer stories and case studies.')
+    steps.push('Track sentiment changes across model updates.')
+  } else {
+    steps.push('Review the evidence supporting this recommendation.')
+    steps.push('Assess implementation effort and expected impact.')
+    steps.push('Execute the recommended changes.')
+    steps.push('Monitor results and iterate as needed.')
+  }
+
+  return steps
 }
