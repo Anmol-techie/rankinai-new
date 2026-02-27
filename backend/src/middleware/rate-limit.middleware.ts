@@ -1,30 +1,31 @@
 import rateLimit from 'express-rate-limit'
 import { AuthRequest } from './auth.middleware'
 
-// General API rate limit: 100 requests per 15 minutes per IP
+// General API rate limit
+const isDev = process.env.NODE_ENV !== 'production'
 export const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: isDev ? 1000 : 100,
   standardHeaders: true,
   legacyHeaders: false,
   validate: { ip: false },
   message: { error: 'Too many requests, please try again later.' },
 })
 
-// Auth endpoints: 10 requests per 15 minutes per IP
+// Auth endpoints
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: isDev ? 100 : 10,
   standardHeaders: true,
   legacyHeaders: false,
   validate: { ip: false },
   message: { error: 'Too many authentication attempts, please try again later.' },
 })
 
-// Beacon Analyst: 20 requests per 15 minutes, keyed by userId
+// Beacon Analyst
 export const analystLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: isDev ? 200 : 20,
   standardHeaders: true,
   legacyHeaders: false,
   validate: false,

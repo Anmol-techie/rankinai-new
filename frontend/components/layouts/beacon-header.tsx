@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { NotificationBell } from '@/components/beacon/notification-bell'
+import { TIME_RANGE_LABELS, MODEL_LABELS } from '@/stores/beacon-filters'
 
 interface BeaconHeaderProps {
   companyName: string
@@ -32,11 +33,11 @@ export function BeaconHeader({
   companyName,
   companyLogoUrl,
   location,
-  selectedModel = 'All Models',
-  models = ['All Models', 'GPT-4o', 'Claude 3.5', 'Gemini Pro', 'Perplexity'],
+  selectedModel = 'all',
+  models = ['all', 'openai', 'gemini', 'perplexity'],
   onModelChange,
-  timeRange = '7d',
-  timeRanges = ['24h', '7d', '30d', '90d'],
+  timeRange = '7',
+  timeRanges = ['7', '30', '90', 'latest'],
   onTimeRangeChange,
   lastRun,
   onRunNow,
@@ -75,7 +76,7 @@ export function BeaconHeader({
           {/* Model Dropdown */}
           <div className="relative group">
             <button className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors">
-              {selectedModel}
+              {MODEL_LABELS[selectedModel as keyof typeof MODEL_LABELS] ?? selectedModel}
               <ChevronDown className="w-3 h-3 text-slate-400" />
             </button>
             <div className="absolute top-full mt-1 left-0 w-44 bg-white rounded-xl border border-slate-200 shadow-lg py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
@@ -90,7 +91,7 @@ export function BeaconHeader({
                       : 'text-slate-600 hover:bg-slate-50'
                   )}
                 >
-                  {model}
+                  {MODEL_LABELS[model as keyof typeof MODEL_LABELS] ?? model}
                 </button>
               ))}
             </div>
@@ -109,7 +110,7 @@ export function BeaconHeader({
                     : 'text-slate-500 hover:text-slate-700'
                 )}
               >
-                {range}
+                {TIME_RANGE_LABELS[range as keyof typeof TIME_RANGE_LABELS] ?? range}
               </button>
             ))}
           </div>

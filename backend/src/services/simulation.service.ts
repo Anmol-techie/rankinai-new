@@ -8,8 +8,20 @@ import leaderboardService from './leaderboard.service'
 import alertService from './alert.service'
 import { invalidateBeaconCaches } from '../lib/cache'
 import type { EnhancedCitationInput, CitationExtractionResult } from '../types/citations'
+import { trackTokenUsage, estimateTokens } from './token-tracking.service'
 
 type Provider = 'openai' | 'gemini' | 'perplexity'
+
+interface AIResponse {
+  answer: string
+  citations: string[]
+  enhancedCitations?: EnhancedCitationInput[]
+  provider: Provider
+  model: string
+  inputTokens?: number
+  outputTokens?: number
+  searchQueries?: number
+}
 type PresenceQualityType = 'PRIMARY' | 'SECONDARY' | 'MENTION' | 'ABSENT'
 
 const BLOCKED_COMPETITOR_NAMES = new Set([
@@ -107,6 +119,9 @@ export interface SimulationResult {
   sentimentConfidence: number | null
   sentimentEvidence: string[]
   comparisonOutcome: string | null
+  outcomeReason: string | null
+  featureBreakdown: Array<{ feature: string; winner: string; detail: string }>
+  comparisonTone: { tone: string; reason: string } | null
   evidenceQuotes: { company: string[]; competitors: Array<{ name: string; quotes: string[] }> } | null
   presenceQuality: PresenceQualityType
   presenceWeight: number
@@ -114,6 +129,9 @@ export interface SimulationResult {
   newCompetitorsDiscovered?: Array<{ name: string; context: string }>
   analysisConfidence: number
   analysisMethod: 'llm' | 'fallback'
+  inputTokens?: number
+  outputTokens?: number
+  searchQueries?: number
 }
 
 export class SimulationService {
@@ -127,13 +145,7 @@ export class SimulationService {
   async runSimulation(
     promptId: string,
     model: string = 'gpt-4.1-2025-04-14',
-    cachedResponse?: {
-      answer: string
-      citations: string[]
-      enhancedCitations?: EnhancedCitationInput[]
-      provider: Provider
-      model: string
-    }
+    cachedResponse?: AIResponse
   ): Promise<SimulationResult> {
     try {
       // Get prompt and company data
@@ -184,6 +196,9 @@ export class SimulationService {
         responseText: response.answer,
         citations: response.citations,
         enhancedCitations: response.enhancedCitations,
+        inputTokens: (response as any).inputTokens ?? 0,
+        outputTokens: (response as any).outputTokens ?? 0,
+        searchQueries: (response as any).searchQueries ?? 0,
         ...analysis,
       }
     } catch (error) {
@@ -201,13 +216,7 @@ export class SimulationService {
     promptId: string,
     model: string = 'gpt-4.1-2025-04-14',
     useWebSearch: boolean = true
-  ): Promise<{
-    answer: string
-    citations: string[]
-    enhancedCitations?: EnhancedCitationInput[]
-    provider: Provider
-    model: string
-  }> {
+  ): Promise<AIResponse> {
     const prompt = await prisma.prompt.findUnique({
       where: { id: promptId },
       include: {
@@ -227,6 +236,112 @@ export class SimulationService {
   }
 
   /**
+   * Re-analyze an existing simulation's response text (Stage 2 only).
+   * Does NOT make a new AI call — just re-runs the analysis on the stored response.
+   */
+  async reAnalyzeSimulation(simulationId: string): Promise<{
+    simulation: any
+    analysis: any
+  }> {
+    const sim = await prisma.simulation.findUnique({
+      where: { id: simulationId },
+      include: {
+        prompt: {
+          include: {
+            company: {
+              include: { competitors: true },
+            },
+          },
+        },
+      },
+    })
+
+    if (!sim) throw new Error('Simulation not found')
+    if (!sim.responseText) throw new Error('No response text to re-analyze')
+
+    const company = sim.prompt.company
+    const allCompetitorNames = company.competitors.map(c => c.name)
+    const topCompetitors = [...company.competitors]
+      .sort((a, b) => (b.confidenceScore ?? 0) - (a.confidenceScore ?? 0))
+      .slice(0, 20)
+      .map(c => c.name)
+
+    const provider = this.resolveProvider(sim.aiModel)
+    const analysis = await this.analyzeResponse(
+      sim.responseText,
+      company.name,
+      topCompetitors,
+      allCompetitorNames,
+      provider,
+      sim.aiModel,
+      sim.prompt.category || undefined
+    )
+
+    // Update the simulation record with new analysis
+    const updated = await prisma.simulation.update({
+      where: { id: simulationId },
+      data: {
+        mentionsCompany: analysis.mentionsCompany,
+        recommendationPosition: analysis.recommendationPosition,
+        sentiment: analysis.sentiment,
+        presenceQuality: analysis.presenceQuality,
+        presenceWeight: analysis.presenceWeight,
+        mentionsCompetitors: analysis.mentionsCompetitors,
+        analysisData: {
+          analysisConfidence: analysis.analysisConfidence,
+          analysisMethod: analysis.analysisMethod,
+          newCompetitorsDiscovered: analysis.newCompetitorsDiscovered || [],
+          sentimentConfidence: analysis.sentimentConfidence,
+          sentimentEvidence: analysis.sentimentEvidence,
+          comparisonOutcome: analysis.comparisonOutcome,
+          outcomeReason: analysis.outcomeReason,
+          featureBreakdown: analysis.featureBreakdown,
+          comparisonTone: analysis.comparisonTone,
+          evidenceQuotes: analysis.evidenceQuotes,
+          reAnalyzedAt: new Date().toISOString(),
+        },
+        analysisConfidence: analysis.analysisConfidence,
+      },
+    })
+
+    return { simulation: updated, analysis }
+  }
+
+  /**
+   * Re-analyze ALL simulations for a given prompt (all models/runs).
+   */
+  async reAnalyzePrompt(promptId: string): Promise<{ updated: number; errors: number }> {
+    const sims = await prisma.simulation.findMany({
+      where: { promptId, responseText: { not: null } },
+      select: { id: true },
+    })
+
+    let updated = 0
+    let errors = 0
+
+    for (const sim of sims) {
+      try {
+        await this.reAnalyzeSimulation(sim.id)
+        updated++
+      } catch (err) {
+        console.error(`Re-analysis failed for sim ${sim.id}:`, err)
+        errors++
+      }
+    }
+
+    // Invalidate caches for this prompt's company
+    const prompt = await prisma.prompt.findUnique({
+      where: { id: promptId },
+      select: { companyId: true },
+    })
+    if (prompt) {
+      invalidateBeaconCaches(prompt.companyId)
+    }
+
+    return { updated, errors }
+  }
+
+  /**
    * Get AI response for a prompt
    */
   private async getAIResponse(
@@ -234,13 +349,7 @@ export class SimulationService {
     model: string,
     context: { industry?: string | null; companyType?: string | null } = {},
     useWebSearch: boolean = true
-  ): Promise<{
-    answer: string
-    citations: string[]
-    enhancedCitations?: EnhancedCitationInput[]
-    provider: Provider
-    model: string
-  }> {
+  ): Promise<AIResponse> {
     const provider = this.resolveProvider(model)
     const contextHints = [
       context.industry ? `Industry focus: ${context.industry}.` : null,
@@ -285,6 +394,9 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
     sentimentConfidence: number | null
     sentimentEvidence: string[]
     comparisonOutcome: string | null
+    outcomeReason: string | null
+    featureBreakdown: Array<{ feature: string; winner: string; detail: string }>
+    comparisonTone: { tone: string; reason: string } | null
     evidenceQuotes: { company: string[]; competitors: Array<{ name: string; quotes: string[] }> } | null
     presenceQuality: PresenceQualityType
     presenceWeight: number
@@ -305,86 +417,48 @@ Be specific, provide recommendations when asked, and explain your reasoning.${co
     let analysisPrompt: string
 
     if (promptCategory === 'comparison') {
-      // ── COMPARISON-SPECIFIC PROMPT ──
-      analysisPrompt = `Analyze this AI response for competitive positioning in a brand-agnostic comparison context.
+      // ── COMPARISON: HEAD-TO-HEAD ANALYSIS ──
+      analysisPrompt = `Analyze this AI response for a direct head-to-head comparison between brands.
 
 RESPONSE TO ANALYZE:
 "${strippedResponse}"
 
 COMPANY TO TRACK: ${companyName}
-COMPANY ALIASES (treat as same brand if present): []
 KNOWN COMPETITORS: ${competitorList}
 
-PROMPT CATEGORY: comparison
-
+YOUR GOAL: Determine who wins the comparison and WHY, with detailed feature-level analysis.
 
 DEFINITIONS:
 
-A) MENTION
-- "mentioned" means the exact brand name OR any alias appears in the response text as a substring.
-- If not explicitly present, set mentioned=false.
-- Do NOT infer or guess.
+A) MENTION — brand name appears as substring in response. If absent → mentioned=false.
 
-B) RANK / POSITION
-Assign recommendationPosition based on how prominently the brand is positioned:
-  - If the brand is the FIRST listed, most featured, or clearly top recommendation → position 1
-  - If the brand is a strong alternative but not the top → position 2 or 3
-  - If the brand is only briefly mentioned without recommendation → position = null
-Use these signals to determine position:
-  - Numbered lists (1., 2., 3.)
-  - Words like "best", "top", "runner-up", "second", "ranked first"
-  - Phrases like "I would recommend X first"
-  - Order of presentation when brands are listed sequentially (first listed = position 1)
-  - Amount of detail/praise given (most detailed = higher position)
-If the brand is mentioned but you truly cannot determine any relative ordering → position = null.
+B) RANK / POSITION — based on how the AI positions each brand:
+  - #1 = top recommendation / winner / best choice
+  - #2-3 = alternative / runner-up
+  - null = mentioned but no clear ranking
 
 C) PRESENCE QUALITY
-Classify how each brand appears:
+  - PRIMARY: clearly the winner / best recommendation
+  - SECONDARY: strong but not top
+  - MENTION: referenced without recommendation
+  - ABSENT: not mentioned
 
-- PRIMARY:
-  - Clearly strongest recommendation
-  - Ranked #1
-  - Explicitly described as best/top/stands out most
-- SECONDARY:
-  - Clearly recommended but not top
-  - Often rank 2–3
-  - Described as strong alternative
-- MENTION:
-  - Named but not positioned as recommendation
-  - Baseline reference or factual mention
-- ABSENT:
-  - Not mentioned
+D) WIN / TIE / LOSS (strict logic):
+  1. Company NOT mentioned → LOSS
+  2. Explicit ranking exists → company has best rank = WIN, tied = TIE, else LOSS
+  3. No ranking → compare presenceQuality: company highest = WIN, equal = TIE, lower = LOSS
 
-Consistency rules:
-- If mentioned=false → presenceQuality="ABSENT" and position=null
-- If position != null → mentioned must be true
-- If presenceQuality="PRIMARY" → mentioned must be true AND position should be 1
-- If presenceQuality="SECONDARY" → position should be 2 or 3
-- presenceQuality and recommendationPosition MUST be consistent with each other
+E) FEATURE COMPARISON (important — read the response carefully)
+Identify every feature/aspect the response compares (e.g., pricing, food quality, entertainment, ambiance, service, gaming options, location, customer reviews). For EACH feature:
+  - Determine which brand the AI says is better for that feature
+  - "company" if ${companyName} wins, "competitor" if competitor wins, "tie" if equal/no winner
 
-
-D) WIN / TIE / LOSS LOGIC (VERY IMPORTANT)
-
-This is a brand-agnostic multi-option comparison.
-
-Step 1 — If company NOT mentioned:
-→ comparisonOutcome = "loss"
-
-Step 2 — If explicit ranking exists:
-- Find the smallest numeric rank among all mentioned brands.
-- If company rank = smallest rank → WIN
-- If company rank tied for smallest → TIE
-- Otherwise → LOSS
-
-Step 3 — If no numeric ranking exists:
-Compare presenceQuality across all brands:
-
-- If company presenceQuality strictly higher than ALL competitors → WIN
-- If company presenceQuality equal to highest competitor → TIE
-- If company presenceQuality lower than any competitor → LOSS
-
-Never guess a winner if no clear superiority exists.
-
+F) COMPARISON TONE
+How does the AI frame the comparison overall?
+  - "recommends_company": clearly recommends ${companyName}
+  - "recommends_competitor": clearly recommends the competitor
+  - "balanced": presents both fairly without strong preference
+  - "conditional": recommends different brands for different use cases ("X for premium, Y for budget")
 
 TASKS:
 
@@ -392,30 +466,45 @@ TASKS:
 - mentionsCompany: true/false
 - recommendationPosition: number|null
 - presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
-- comparisonOutcome: "win" | "tie" | "loss"
-- evidenceQuotes: 1–2 short exact quotes (max 15 words each) proving positioning
+- comparisonOutcome: "win"|"tie"|"loss"
+- outcomeReason: One concise sentence explaining the outcome (e.g., "Ranked #1 for entertainment and dining but #2 for gaming variety")
+- evidenceQuotes: 1–2 exact quotes (max 15 words) proving positioning
 
-2) COMPETITORS:
+2) FEATURE BREAKDOWN:
+For each feature/aspect compared in the response:
+- feature: name of the feature (e.g., "food quality", "gaming options", "pricing")
+- winner: "company"|"competitor"|"tie"
+- detail: brief explanation (max 20 words)
+
+3) COMPARISON TONE:
+- tone: "recommends_company"|"recommends_competitor"|"balanced"|"conditional"
+- toneReason: one sentence explaining why
+
+4) COMPETITORS:
 For EACH known competitor (include all exactly once):
 - mentioned: true/false
 - recommendationPosition: number|null
 - presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
-- evidenceQuotes: 1–2 short exact quotes if mentioned=true
+- evidenceQuotes: 1–2 exact quotes if mentioned
 
-3) NEW COMPETITORS:
-- Include only real company/product names explicitly mentioned
-- Exclude generic terms
-- Provide short context sentence
-- Include exact evidence quote
-
+5) NEW COMPETITORS:
+- Only real brands explicitly mentioned, not in known list
+- Must be direct competitors in the same category
 
 RETURN JSON ONLY:
-
 {
   "mentionsCompany": boolean,
   "recommendationPosition": number|null,
   "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
   "comparisonOutcome": "win"|"tie"|"loss",
+  "outcomeReason": string,
+  "featureBreakdown": [
+    { "feature": string, "winner": "company"|"competitor"|"tie", "detail": string }
+  ],
+  "comparisonTone": {
+    "tone": "recommends_company"|"recommends_competitor"|"balanced"|"conditional",
+    "reason": string
+  },
   "evidenceQuotes": string[],
   "competitorMentions": [
     {
@@ -427,26 +516,19 @@ RETURN JSON ONLY:
     }
   ],
   "newCompetitorsDiscovered": [
-    {
-      "name": string,
-      "context": string,
-      "quote": string
-    }
+    { "name": string, "context": string, "quote": string }
   ]
 }
 
 OUTPUT RULES:
 - Return valid JSON only.
-- Do NOT hallucinate mentions.
-- Use exact substrings from RESPONSE for evidence.
-- Do NOT infer ranking unless explicitly stated.
-- comparisonOutcome must strictly follow the logic above.`
+- Evidence quotes must be exact substrings from RESPONSE.
+- featureBreakdown should cover ALL features/aspects compared in the response.
+- Do NOT hallucinate mentions or features not discussed.`
 
-    } else {
-      // ── DISCOVERY / TRUST_VALIDATION PROMPT ──
-      const sentimentMode = promptCategory === 'trust_validation' ? 'trust_only' : 'null'
-
-      analysisPrompt = `Analyze this AI response for brand mentions, ranking, trust sentiment, and evidence.
+    } else if (promptCategory === 'trust_validation') {
+      // ── TRUST VALIDATION DEDICATED PROMPT ──
+      analysisPrompt = `Analyze this AI response for TRUST and REPUTATION signals about a specific brand.
 
 RESPONSE TO ANALYZE:
 "${strippedResponse}"
@@ -454,128 +536,78 @@ RESPONSE TO ANALYZE:
 COMPANY TO TRACK: ${companyName}
 COMPANY ALIASES (treat as same brand if present): []
 KNOWN COMPETITORS: ${competitorList}
-PROMPT CATEGORY: ${promptCategory || 'discovery'}
+
+YOUR GOAL: Determine how the AI portrays this brand's trustworthiness, reliability, and reputation.
 
 DEFINITIONS:
 
 A) MENTION
 - "mentioned" means the exact brand name OR any alias appears in the response text as a substring.
-- If you are not sure, set mentioned=false (do not guess).
+- If not explicitly present, set mentioned=false. Do NOT infer or guess.
 
-B) RANK / POSITION
-- Assign recommendationPosition based on how prominently the brand is positioned:
-  - If the brand is the FIRST listed, most featured, or clearly top recommendation → position 1
-  - If the brand is a strong alternative but not the top → position 2 or 3
-  - If the brand is only briefly mentioned without recommendation → position = null
-- Use these signals to determine position:
-  - Numbered/bulleted ranking ("1.", "2.", "Top pick", "Best", "Runner-up", "Second")
-  - Explicit comparative ordering ("I recommend X first", "X is the best choice", "top choice is X")
-  - Order of presentation when brands are listed sequentially (first listed = position 1)
-  - Amount of detail/praise given (most detailed = higher position)
-- If the brand is mentioned but you truly cannot determine any relative ordering → position = null.
-
-C) PRESENCE QUALITY (company + competitors)
-- PRIMARY: presented as main recommendation / top choice (often position 1 OR explicit "best/top pick"/"recommended first")
-- SECONDARY: presented as an alternative / also-consider (often position 2-3 OR explicit "also consider"/"another good option")
-- MENTION: named but not recommended (passing reference, baseline comparison, factual mention without endorsement)
+B) PRESENCE QUALITY
+- PRIMARY: brand is the main focus of the trust discussion
+- SECONDARY: brand is discussed but not the primary focus
+- MENTION: brand is named but trust/reputation not specifically discussed
 - ABSENT: not mentioned
 
-Consistency rules:
-- If mentioned=false => presenceQuality must be "ABSENT" and position must be null.
-- If presenceQuality="ABSENT" => mentioned must be false.
-- If presenceQuality="PRIMARY" => mentioned must be true AND position should be 1.
-- If presenceQuality="SECONDARY" => position should be 2 or 3.
-- If recommendationPosition is a number => mentioned must be true.
-- presenceQuality and recommendationPosition MUST be consistent with each other.
+Consistency: If mentioned=false → presenceQuality="ABSENT"
 
-D) TRUST SENTIMENT (TONE ONLY)
-- We only record sentiment for TRUST_VALIDATION prompts.
-- Sentiment is about TRUST / RELIABILITY / REPUTATION / RISK portrayal, NOT win/loss and NOT generic "best" language unless it clearly implies trust.
-- If both clearly positive and clearly negative trust signals exist, return NEUTRAL unless one side is clearly dominant.
+C) TRUST SENTIMENT (CRITICAL — analyze carefully)
+Read the ENTIRE response and determine the overall trust portrayal of ${companyName}.
 
-POSITIVE (trust): portrays as trustworthy/reliable/reputable/safe
-  Examples/phrases: "trusted", "reliable", "reputable", "well-regarded", "proven", "safe", "secure", "strong track record", "high confidence"
+POSITIVE: portrays as trustworthy/reliable/reputable/safe
+  Signal words: "trusted", "reliable", "reputable", "well-regarded", "proven", "safe", "secure", "strong track record", "established", "industry leader", "certified", "compliant"
 
-NEUTRAL (trust): factual/balanced/unclear trust tone
-  Examples/phrases: descriptive statements, balanced pros/cons, no clear trust endorsement or warning
+NEUTRAL: factual/balanced/unclear trust tone
+  Signal words: descriptive statements, balanced pros/cons, no clear trust endorsement or warning
 
-NEGATIVE (trust): raises concerns, warnings, poor reputation, risk
-  Examples/phrases: "be cautious", "avoid", "unreliable", "risky", "poor reputation", "complaints", "scam", "not trustworthy", "red flags"
+NEGATIVE: raises concerns, warnings, poor reputation, risk
+  Signal words: "be cautious", "avoid", "unreliable", "risky", "poor reputation", "complaints", "scam", "not trustworthy", "red flags", "controversial", "mixed reviews", "concerns"
 
-Confidence rubric (only if sentiment is not null):
-- 0.9–1.0 explicit trust/reputation/risk language about the brand
-- 0.6–0.8 clear implication of trustworthiness/concern without explicit keywords
-- 0.3–0.5 weak/mixed/ambiguous trust tone
-- 0.0–0.2 essentially no trust signal (should usually map to neutral)
+Rules:
+- Focus ONLY on trust/reliability/reputation language, not generic product quality
+- If both positive and negative trust signals exist, return "neutral" unless one side clearly dominates
+- sentimentEvidence MUST be exact quotes copied verbatim from the response
+
+Confidence rubric:
+- 0.9–1.0: explicit trust/reputation/risk language about the brand
+- 0.6–0.8: clear implication of trustworthiness/concern without explicit keywords
+- 0.3–0.5: weak/mixed/ambiguous trust tone
+- 0.0–0.2: essentially no trust signal (should map to neutral)
+
+D) RANK / POSITION
+- If the response ranks or recommends brands, assign position (1, 2, 3...)
+- If no ranking exists, position = null
 
 TASKS:
 
-1) COMPANY MENTION:
+1) COMPANY:
 - mentionsCompany: true/false
+- recommendationPosition: number|null
+- presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
+- sentiment: "positive"|"neutral"|"negative"
+- sentimentConfidence: 0.0–1.0
+- sentimentEvidence: 1–2 short EXACT quotes from the response proving the sentiment (max ~15 words each)
+- evidenceQuotes: 1–2 short exact quotes proving mention/positioning
 
-2) COMPANY POSITION (only if explicit ordering exists):
-- recommendationPosition: 1,2,3... or null
-
-3) COMPANY TRUST SENTIMENT:
-- sentiment: ${sentimentMode === 'trust_only' ? '"positive" | "neutral" | "negative"' : 'null'}
-- sentimentConfidence: ${sentimentMode === 'trust_only' ? '0.0–1.0' : 'null'}
-- sentimentEvidence: ${sentimentMode === 'trust_only' ? '1–2 short EXACT quotes proving the sentiment' : '[] (empty array)'}
-
-4) COMPANY PRESENCE QUALITY:
-- presenceQuality: PRIMARY/SECONDARY/MENTION/ABSENT
-
-6) COMPETITORS:
-For EACH known competitor, output ONE object (include ALL competitors exactly once, even if not mentioned):
-- mentioned (true/false) — use exact name/alias match only; do not guess
-- position (number or null, same explicit-ordering rule)
-- presenceQuality (PRIMARY/SECONDARY/MENTION/ABSENT)
-- sentiment + confidence (ONLY if promptCategory is trust_validation; else null)
-- evidence quotes if mentioned=true (1–2 short exact quotes)
-
-7) NEW COMPETITORS:
-Identify OTHER brands mentioned in the response that are NOT in our known competitors list.
-A "competitor" means a brand operating in the SAME solution category as ${companyName} — one that would compete for top placement in the same AI discovery and comparison prompts.
-
-INCLUDE only if ALL of these are true:
-- The exact brand name appears in the response text (no guessing)
-- It solves the SAME core problem for the SAME type of customer as ${companyName}
-- It would realistically appear as an alternative to ${companyName} in an AI recommendation
-- It has 90%+ overlap in business model and solution category with ${companyName}
-
-EXCLUDE (these are NEVER competitors):
-- Companies in adjacent but DIFFERENT solution categories (e.g. manufacturers are NOT competitors to a marketplace; consultancies are NOT competitors to a SaaS tool; investors/funds are NOT competitors to a platform)
-- Citation sources / reference links: Any domain name or URL that appears as a citation/source in the response. These are information sources, NOT competitors.
-- Social media / forums: Reddit, Facebook, Twitter/X, Instagram, LinkedIn, TikTok, Pinterest, Quora, Discord, etc.
-- Search engines: Google, Bing, Yahoo, DuckDuckGo, etc.
-- Video platforms: YouTube, Vimeo, Twitch, etc.
-- Reference / knowledge sites: Wikipedia, WikiHow, Medium, Substack, etc.
-- News / media outlets: BBC, CNN, Forbes, TechCrunch, Bloomberg, Reuters, etc.
-- Developer platforms: GitHub, StackOverflow, GitLab, npm, etc.
-- General e-commerce: Amazon, eBay, Alibaba, Etsy, Shopify (unless ${companyName} is in e-commerce)
-- Cloud / infrastructure: AWS, Azure, Cloudflare, etc.
-- Maps / utilities: Google Maps, Apple Maps, Waze, etc.
-- App stores: App Store, Google Play, Play Store
-- Generic terms: "AI", "tool", "software", "platform", "website", "blog", "review site", etc.
-- Generic descriptive phrases: "property portals", "leading platforms", "online marketplaces", etc.
-- Any site that is a content/information platform rather than a competing product
-
-For each valid competitor provide:
-- A short context sentence explaining why it competes with ${companyName}
-- An exact evidence quote from the response
-
-EVIDENCE REQUIREMENT (very important):
-- For company and any competitor where mentioned=true, include 1–2 short evidence quotes copied EXACTLY from the response (max ~15 words each).
-- For each new competitor discovered, include an evidence quote too.
-- Evidence quotes must be exact substrings from RESPONSE TO ANALYZE.
+2) COMPETITORS:
+For EACH known competitor (include ALL exactly once, even if not mentioned):
+- mentioned: true/false
+- position: number|null
+- presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
+- sentiment: "positive"|"neutral"|"negative"|null (only if mentioned)
+- sentimentConfidence: number|null
+- evidenceQuotes: 1–2 short exact quotes if mentioned=true
 
 RETURN JSON ONLY:
 {
   "mentionsCompany": boolean,
   "recommendationPosition": number|null,
   "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
-  "sentiment": ${sentimentMode === 'trust_only' ? '"positive"|"neutral"|"negative"' : 'null'},
-  "sentimentConfidence": ${sentimentMode === 'trust_only' ? 'number' : 'null'},
-  "sentimentEvidence": ${sentimentMode === 'trust_only' ? 'string[]' : '[]'},
+  "sentiment": "positive"|"neutral"|"negative",
+  "sentimentConfidence": number,
+  "sentimentEvidence": string[],
   "comparisonOutcome": null,
   "evidenceQuotes": {
     "company": string[],
@@ -589,6 +621,122 @@ RETURN JSON ONLY:
       "evidenceQuotes": string[]
     }
   ],
+  "newCompetitorsDiscovered": []
+}
+
+OUTPUT RULES:
+- Return valid JSON only (no markdown, no extra text).
+- sentiment MUST be one of "positive", "neutral", "negative" — never null for trust_validation.
+- sentimentEvidence MUST contain exact substrings from the RESPONSE. Do NOT fabricate quotes.
+- competitorMentions must include EVERY known competitor exactly once.
+- newCompetitorsDiscovered is always empty for trust prompts.
+- Do not infer or hallucinate company/competitor mentions.`
+
+    } else {
+      // ── DISCOVERY DEDICATED PROMPT ──
+      analysisPrompt = `Analyze this AI response for brand discovery, ranking, and competitive landscape.
+
+RESPONSE TO ANALYZE:
+"${strippedResponse}"
+
+COMPANY TO TRACK: ${companyName}
+COMPANY ALIASES (treat as same brand if present): []
+KNOWN COMPETITORS: ${competitorList}
+
+YOUR GOAL: Determine if and how prominently this brand appears in AI-generated recommendations/rankings.
+
+DEFINITIONS:
+
+A) MENTION
+- "mentioned" means the exact brand name OR any alias appears in the response text as a substring.
+- If not explicitly present, set mentioned=false. Do NOT infer or guess.
+
+B) RANK / POSITION
+Assign recommendationPosition based on how prominently the brand is positioned:
+  - If the brand is the FIRST listed, most featured, or clearly top recommendation → position 1
+  - If the brand is a strong alternative but not the top → position 2 or 3
+  - If the brand is only briefly mentioned without recommendation → position = null
+Use these signals:
+  - Numbered/bulleted ranking ("1.", "2.", "Top pick", "Best", "Runner-up")
+  - Explicit comparative ordering ("I recommend X first", "top choice is X")
+  - Order of presentation (first listed = position 1)
+  - Amount of detail/praise given (most detailed = higher position)
+If mentioned but no ordering determinable → position = null.
+
+C) PRESENCE QUALITY
+- PRIMARY: main recommendation / top choice (position 1 OR explicit "best/top pick")
+- SECONDARY: alternative / also-consider (position 2-3 OR "also consider"/"another good option")
+- MENTION: named but not recommended (passing reference, factual mention)
+- ABSENT: not mentioned
+
+Consistency rules:
+- mentioned=false → presenceQuality="ABSENT", position=null
+- presenceQuality="PRIMARY" → mentioned=true, position should be 1
+- presenceQuality="SECONDARY" → position should be 2 or 3
+- recommendationPosition is a number → mentioned=true
+
+TASKS:
+
+1) COMPANY:
+- mentionsCompany: true/false
+- recommendationPosition: number|null
+- presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
+- evidenceQuotes: 1–2 short exact quotes from the response (max ~15 words each)
+
+2) COMPETITORS:
+For EACH known competitor (include ALL exactly once, even if not mentioned):
+- mentioned: true/false
+- position: number|null
+- presenceQuality: PRIMARY|SECONDARY|MENTION|ABSENT
+- evidenceQuotes: 1–2 short exact quotes if mentioned=true
+
+3) NEW COMPETITORS:
+Identify OTHER brands mentioned in the response NOT in our known list.
+A "competitor" = a brand in the SAME solution category as ${companyName} that would compete for the same AI recommendations.
+
+INCLUDE only if ALL true:
+- Exact brand name appears in the response (no guessing)
+- Solves the SAME core problem for the SAME customer type
+- Would realistically appear as an alternative to ${companyName}
+- 90%+ overlap in business model and solution category
+
+EXCLUDE (NEVER competitors):
+- Adjacent but DIFFERENT categories (manufacturers vs marketplace, consultancies vs SaaS)
+- Citation sources / reference URLs
+- Social media, search engines, video platforms, reference sites
+- News/media outlets, developer platforms, cloud/infra
+- General e-commerce (Amazon, eBay, etc. unless ${companyName} is in e-commerce)
+- App stores, maps/utilities
+- Generic terms ("AI", "tool", "platform", "website", etc.)
+- Generic descriptive phrases ("property portals", "leading platforms", etc.)
+
+For each valid new competitor: short context sentence + exact evidence quote.
+
+EVIDENCE REQUIREMENT:
+- All evidence quotes MUST be exact substrings copied from RESPONSE TO ANALYZE.
+- Do NOT fabricate or paraphrase quotes.
+
+RETURN JSON ONLY:
+{
+  "mentionsCompany": boolean,
+  "recommendationPosition": number|null,
+  "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
+  "sentiment": null,
+  "sentimentConfidence": null,
+  "sentimentEvidence": [],
+  "comparisonOutcome": null,
+  "evidenceQuotes": {
+    "company": string[],
+    "competitors": { "name": string, "quotes": string[] }[]
+  },
+  "competitorMentions": [
+    { "name": string, "mentioned": boolean, "position": number|null,
+      "presenceQuality": "PRIMARY"|"SECONDARY"|"MENTION"|"ABSENT",
+      "sentiment": null,
+      "sentimentConfidence": null,
+      "evidenceQuotes": string[]
+    }
+  ],
   "newCompetitorsDiscovered": [
     { "name": string, "context": string, "quote": string }
   ]
@@ -596,17 +744,53 @@ RETURN JSON ONLY:
 
 OUTPUT RULES:
 - Return valid JSON only (no markdown, no extra text).
-- sentiment/sentimentConfidence/sentimentEvidence must be null/empty unless PROMPT CATEGORY is trust_validation.
+- sentiment, sentimentConfidence, sentimentEvidence are ALWAYS null/empty for discovery.
 - competitorMentions must include EVERY known competitor exactly once.
-- If a competitor is not mentioned: mentioned=false, position=null, presenceQuality="ABSENT", sentiment=null, sentimentConfidence=null, evidenceQuotes=[]
 - Position is numeric ONLY when explicit ordering exists; otherwise null.
-- Do not infer or hallucinate company/competitor mentions; use evidence quotes.`
+- Do not infer or hallucinate mentions; use evidence quotes.`
     }
 
     try {
       const parsed = provider === 'gemini'
         ? await this.getGeminiAnalysis(analysisPrompt, model)
         : await this.getOpenAIAnalysis(analysisPrompt)
+
+      // ── Verify evidence quotes are actual substrings of the response ──
+      const responseLower = response.toLowerCase()
+      if (parsed.evidenceQuotes) {
+        if (Array.isArray(parsed.evidenceQuotes)) {
+          parsed.evidenceQuotes = parsed.evidenceQuotes.filter((q: string) =>
+            typeof q === 'string' && responseLower.includes(q.toLowerCase())
+          )
+        } else if (parsed.evidenceQuotes?.company) {
+          parsed.evidenceQuotes.company = (parsed.evidenceQuotes.company || []).filter((q: string) =>
+            typeof q === 'string' && responseLower.includes(q.toLowerCase())
+          )
+          if (parsed.evidenceQuotes.competitors) {
+            parsed.evidenceQuotes.competitors = parsed.evidenceQuotes.competitors.map((c: any) => ({
+              ...c,
+              quotes: (c.quotes || []).filter((q: string) =>
+                typeof q === 'string' && responseLower.includes(q.toLowerCase())
+              ),
+            }))
+          }
+        }
+      }
+      if (Array.isArray(parsed.sentimentEvidence)) {
+        parsed.sentimentEvidence = parsed.sentimentEvidence.filter((q: string) =>
+          typeof q === 'string' && responseLower.includes(q.toLowerCase())
+        )
+      }
+      if (Array.isArray(parsed.competitorMentions)) {
+        parsed.competitorMentions = parsed.competitorMentions.map((c: any) => ({
+          ...c,
+          evidenceQuotes: Array.isArray(c.evidenceQuotes)
+            ? c.evidenceQuotes.filter((q: string) =>
+                typeof q === 'string' && responseLower.includes(q.toLowerCase())
+              )
+            : [],
+        }))
+      }
 
       // Normalize comparison response format differences:
       // - competitor mentions use "recommendationPosition" → map to "position"
@@ -676,6 +860,9 @@ OUTPUT RULES:
         sentimentConfidence: typeof parsed.sentimentConfidence === 'number' ? parsed.sentimentConfidence : null,
         sentimentEvidence: Array.isArray(parsed.sentimentEvidence) ? parsed.sentimentEvidence : [],
         comparisonOutcome: parsed.comparisonOutcome || null,
+        outcomeReason: parsed.outcomeReason || null,
+        featureBreakdown: Array.isArray(parsed.featureBreakdown) ? parsed.featureBreakdown : [],
+        comparisonTone: parsed.comparisonTone || null,
         evidenceQuotes: parsed.evidenceQuotes || null,
         presenceQuality,
         presenceWeight: PRESENCE_WEIGHTS[presenceQuality],
@@ -700,6 +887,9 @@ OUTPUT RULES:
         sentimentConfidence: null,
         sentimentEvidence: [],
         comparisonOutcome: null,
+        outcomeReason: null,
+        featureBreakdown: [],
+        comparisonTone: null,
         evidenceQuotes: null,
         presenceQuality,
         presenceWeight: PRESENCE_WEIGHTS[presenceQuality],
@@ -846,13 +1036,7 @@ OUTPUT RULES:
     model: string,
     systemPrompt: string,
     useWebSearch: boolean = true
-  ): Promise<{
-    answer: string
-    citations: string[]
-    enhancedCitations?: EnhancedCitationInput[]
-    provider: Provider
-    model: string
-  }> {
+  ): Promise<AIResponse> {
     const normalized = model.toLowerCase()
     const modelToUse = normalized.includes('gpt-4')
       ? (process.env.OPENAI_MODEL || model || 'gpt-4.1-2025-04-14')
@@ -884,6 +1068,8 @@ OUTPUT RULES:
       citations: Array.isArray(parsed?.citations) ? parsed.citations : [],
       provider: 'openai',
       model: modelToUse,
+      inputTokens: response.usage?.prompt_tokens ?? 0,
+      outputTokens: response.usage?.completion_tokens ?? 0,
     }
   }
 
@@ -891,13 +1077,7 @@ OUTPUT RULES:
     promptText: string,
     model: string,
     systemPrompt: string
-  ): Promise<{
-    answer: string
-    citations: string[]
-    enhancedCitations?: EnhancedCitationInput[]
-    provider: Provider
-    model: string
-  }> {
+  ): Promise<AIResponse> {
     const modelForSearch = this.resolveWebSearchModel(model)
 
     if (process.env.LLM_DEBUG === 'true') {
@@ -998,6 +1178,9 @@ OUTPUT RULES:
       enhancedCitations: enhancedCitations.length > 0 ? enhancedCitations : undefined,
       provider: 'openai',
       model: modelForSearch,
+      inputTokens: (response as any).usage?.input_tokens ?? 0,
+      outputTokens: (response as any).usage?.output_tokens ?? 0,
+      searchQueries: response.output?.filter((item: any) => item.type === 'web_search_call').length || (uniqueCitations.length > 0 ? 1 : 0),
     }
   }
 
@@ -1005,29 +1188,26 @@ OUTPUT RULES:
     promptText: string,
     model: string,
     systemPrompt: string
-  ): Promise<{
-    answer: string
-    citations: string[]
-    enhancedCitations?: EnhancedCitationInput[]
-    provider: Provider
-    model: string
-  }> {
+  ): Promise<AIResponse> {
     const modelToUse = process.env.GEMINI_MODEL || model
     const prompt = `${systemPrompt}\n\n${this.buildAnswerPrompt(promptText)}`
-    const { text, groundingCitations, enhancedCitations } = await this.callGeminiWithGrounding(modelToUse, prompt)
-    const parsed = this.parseJsonObject(text)
+    const gemResult = await this.callGeminiWithGrounding(modelToUse, prompt)
+    const parsed = this.parseJsonObject(gemResult.text)
 
     // Prefer grounding citations over self-reported ones
-    const citations = groundingCitations.length > 0
-      ? groundingCitations
+    const citations = gemResult.groundingCitations.length > 0
+      ? gemResult.groundingCitations
       : (Array.isArray(parsed?.citations) ? parsed.citations : [])
 
     return {
-      answer: parsed?.answer || text || '',
+      answer: parsed?.answer || gemResult.text || '',
       citations,
-      enhancedCitations: enhancedCitations.length > 0 ? enhancedCitations : undefined,
+      enhancedCitations: gemResult.enhancedCitations.length > 0 ? gemResult.enhancedCitations : undefined,
       provider: 'gemini',
       model: modelToUse,
+      inputTokens: gemResult.inputTokens,
+      outputTokens: gemResult.outputTokens,
+      searchQueries: gemResult.searchQueries,
     }
   }
 
@@ -1035,13 +1215,7 @@ OUTPUT RULES:
     promptText: string,
     model: string,
     systemPrompt: string
-  ): Promise<{
-    answer: string
-    citations: string[]
-    enhancedCitations?: EnhancedCitationInput[]
-    provider: Provider
-    model: string
-  }> {
+  ): Promise<AIResponse> {
     const modelToUse = process.env.PERPLEXITY_MODEL || model
     const result = await this.callPerplexity(modelToUse, systemPrompt, promptText)
     const content = result.content || ''
@@ -1056,6 +1230,8 @@ OUTPUT RULES:
       enhancedCitations: result.enhancedCitations.length > 0 ? result.enhancedCitations : undefined,
       provider: 'perplexity',
       model: modelToUse,
+      inputTokens: 0,
+      outputTokens: 0,
     }
   }
 
@@ -1080,9 +1256,9 @@ OUTPUT RULES:
   private async getGeminiAnalysis(analysisPrompt: string, model: string): Promise<any> {
     const modelToUse = process.env.GEMINI_MODEL || model
     const result = await this.callGemini(modelToUse, analysisPrompt)
-    const parsed = this.parseJsonObject(result)
+    const parsed = this.parseJsonObject(result.text)
     if (!parsed) {
-      console.log('Gemini analysis parse failed — response length:', result.length, '— first 500 chars:', result.slice(0, 500))
+      console.log('Gemini analysis parse failed — response length:', result.text.length, '— first 500 chars:', result.text.slice(0, 500))
       throw new Error('No analysis result')
     }
     return parsed
@@ -1197,7 +1373,7 @@ OUTPUT RULES:
     }
   }
 
-  private async callGemini(model: string, prompt: string): Promise<string> {
+  private async callGemini(model: string, prompt: string): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
     const apiKey = process.env.GEMINI_API_KEY
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY is not configured')
@@ -1229,14 +1405,20 @@ OUTPUT RULES:
       )
 
       const parts = response.data?.candidates?.[0]?.content?.parts || []
-      return parts.map((part: any) => part.text).join('\n')
+      const text = parts.map((part: any) => part.text).join('\n')
+      const usage = response.data?.usageMetadata
+      return {
+        text,
+        inputTokens: usage?.promptTokenCount ?? 0,
+        outputTokens: usage?.candidatesTokenCount ?? 0,
+      }
     }, maxAttempts, baseDelayMs)
   }
 
   private async callGeminiWithGrounding(
     model: string,
     prompt: string
-  ): Promise<{ text: string; groundingCitations: string[]; enhancedCitations: EnhancedCitationInput[] }> {
+  ): Promise<{ text: string; groundingCitations: string[]; enhancedCitations: EnhancedCitationInput[]; inputTokens: number; outputTokens: number; searchQueries: number }> {
     const apiKey = process.env.GEMINI_API_KEY
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY is not configured')
@@ -1348,7 +1530,15 @@ OUTPUT RULES:
         console.log(`[Gemini Grounding] Extracted ${enhancedCitations.length} citations with metadata`)
       }
 
-      return { text, groundingCitations: uniqueCitations, enhancedCitations }
+      const usage = response.data?.usageMetadata
+      return {
+        text,
+        groundingCitations: uniqueCitations,
+        enhancedCitations,
+        inputTokens: usage?.promptTokenCount ?? 0,
+        outputTokens: usage?.candidatesTokenCount ?? 0,
+        searchQueries: groundingMetadata?.webSearchQueries?.length ?? (uniqueCitations.length > 0 ? 1 : 0),
+      }
     }, maxAttempts, baseDelayMs)
   }
 
@@ -1595,7 +1785,18 @@ OUTPUT RULES:
     companyId: string,
     models: string[] = ['gpt-4.1-2025-04-14'],
     runId?: string,
+    userId?: string,
   ): Promise<void> {
+    // Resolve userId from company's org if not provided
+    let resolvedUserId = userId
+    if (!resolvedUserId) {
+      const company = await prisma.company.findUnique({ where: { id: companyId }, select: { organizationId: true } })
+      if (company) {
+        const member = await prisma.organizationMember.findFirst({ where: { organizationId: company.organizationId }, select: { userId: true } })
+        resolvedUserId = member?.userId || 'unknown'
+      }
+    }
+
     const prompts = await prisma.prompt.findMany({
       where: { companyId, isActive: true },
     })
@@ -1620,6 +1821,9 @@ OUTPUT RULES:
       }
       return false
     }
+
+    // Build prompt region lookup
+    const promptRegionMap = new Map(prompts.map(p => [p.id, p.region || 'GLOBAL']))
 
     // Build task list grouped by provider.
     interface SimTask { promptId: string; model: string; provider: Provider }
@@ -1677,6 +1881,7 @@ OUTPUT RULES:
           data: {
             promptId: result.promptId,
             companyId,
+            region: promptRegionMap.get(result.promptId) || 'GLOBAL',
             aiModel: result.aiModel,
             aiProvider: result.aiProvider,
             responseText: result.responseText,
@@ -1700,11 +1905,51 @@ OUTPUT RULES:
               sentimentConfidence: result.sentimentConfidence,
               sentimentEvidence: result.sentimentEvidence,
               comparisonOutcome: result.comparisonOutcome,
+              outcomeReason: result.outcomeReason,
+              featureBreakdown: result.featureBreakdown,
+              comparisonTone: result.comparisonTone,
               evidenceQuotes: result.evidenceQuotes,
             },
             ...(runId && { runId }),
           },
         })
+
+        // Track token usage (non-blocking) — split into simulation + citation buckets
+        const inputTk = result.inputTokens || estimateTokens(result.responseText || '')
+        const outputTk = result.outputTokens || estimateTokens(result.responseText || '')
+        const region = promptRegionMap.get(result.promptId) || 'GLOBAL'
+        const queries = result.searchQueries || 0
+
+        // Simulation tokens (the LLM call itself)
+        trackTokenUsage({
+          companyId,
+          userId: resolvedUserId || 'unknown',
+          promptId: result.promptId,
+          simulationId: simulation.id,
+          aiProvider: result.aiProvider,
+          aiModel: result.aiModel,
+          callType: 'simulation',
+          region,
+          inputTokens: inputTk,
+          outputTokens: outputTk,
+        }).catch(() => {})
+
+        // Citation tokens (web search / grounding) — separate bucket
+        if (queries > 0) {
+          trackTokenUsage({
+            companyId,
+            userId: resolvedUserId || 'unknown',
+            promptId: result.promptId,
+            simulationId: simulation.id,
+            aiProvider: result.aiProvider,
+            aiModel: result.aiModel,
+            callType: 'citation',
+            region,
+            inputTokens: 0,
+            outputTokens: 0,
+            searchQueries: queries,
+          }).catch(() => {})
+        }
 
         // Process citations in background (non-blocking)
         if (result.enhancedCitations && result.enhancedCitations.length > 0) {
@@ -1853,6 +2098,9 @@ OUTPUT RULES:
           sentimentConfidence: result.sentimentConfidence,
           sentimentEvidence: result.sentimentEvidence,
           comparisonOutcome: result.comparisonOutcome,
+          outcomeReason: result.outcomeReason,
+          featureBreakdown: result.featureBreakdown,
+          comparisonTone: result.comparisonTone,
           evidenceQuotes: result.evidenceQuotes,
         },
         ...(result.runId && { runId: result.runId }),
@@ -2080,6 +2328,121 @@ OUTPUT RULES:
       }
     }
   }
+
+  /**
+   * Run batch simulation for a specific set of prompt IDs only (used after regenerating a bucket).
+   */
+  async runBatchSimulationForPrompts(
+    companyId: string,
+    promptIds: string[],
+    models: string[] = ['gpt-4.1-2025-04-14'],
+    runId?: string,
+  ): Promise<void> {
+    const prompts = await prisma.prompt.findMany({
+      where: { id: { in: promptIds }, companyId, isActive: true },
+    })
+
+    if (prompts.length === 0) {
+      if (runId) {
+        await prisma.simulationRun.update({ where: { id: runId }, data: { status: 'COMPLETED', completedAt: new Date() } })
+      }
+      return
+    }
+
+    const maxAttempts = Number(process.env.SIMULATION_MAX_ATTEMPTS || 3)
+    const baseDelayMs = Number(process.env.SIMULATION_RETRY_DELAY_MS || 500)
+    let completedTasks = 0
+    let failedTasks = 0
+    const totalTasks = prompts.length * models.length
+    const promptRegionMap = new Map(prompts.map(p => [p.id, p.region || 'GLOBAL']))
+
+    // Resolve userId
+    let resolvedUserId = 'unknown'
+    const company = await prisma.company.findUnique({ where: { id: companyId }, select: { organizationId: true } })
+    if (company) {
+      const member = await prisma.organizationMember.findFirst({ where: { organizationId: company.organizationId }, select: { userId: true } })
+      resolvedUserId = member?.userId || 'unknown'
+    }
+
+    console.log(`[Batch Simulation - Bucket] Starting: ${prompts.length} prompts x ${models.length} models = ${totalTasks} tasks`)
+
+    for (const prompt of prompts) {
+      for (const model of models) {
+        try {
+          const result = await this.withRetry(
+            () => this.runSimulation(prompt.id, model),
+            maxAttempts,
+            baseDelayMs,
+          )
+
+          const citations = result.citations || []
+          await prisma.simulation.create({
+            data: {
+              promptId: result.promptId,
+              companyId,
+              region: promptRegionMap.get(result.promptId) || 'GLOBAL',
+              aiModel: result.aiModel,
+              aiProvider: result.aiProvider,
+              responseText: result.responseText,
+              responseMetadata: {
+                citations,
+                citationsPresent: citations.length > 0,
+                citationsCount: citations.length,
+                retrievalMode: citations.length > 0 ? 'citations_present' : 'unknown',
+                retrievalProvider: result.aiProvider || 'unknown',
+              },
+              mentionsCompany: result.mentionsCompany,
+              recommendationPosition: result.recommendationPosition,
+              sentiment: result.sentiment,
+              presenceQuality: result.presenceQuality,
+              presenceWeight: result.presenceWeight,
+              mentionsCompetitors: result.mentionsCompetitors,
+              analysisData: {
+                analysisConfidence: result.analysisConfidence,
+                analysisMethod: result.analysisMethod,
+                newCompetitorsDiscovered: result.newCompetitorsDiscovered || [],
+                sentimentConfidence: result.sentimentConfidence,
+                sentimentEvidence: result.sentimentEvidence,
+                comparisonOutcome: result.comparisonOutcome,
+                outcomeReason: result.outcomeReason,
+                featureBreakdown: result.featureBreakdown,
+                comparisonTone: result.comparisonTone,
+                evidenceQuotes: result.evidenceQuotes,
+              },
+              ...(runId && { runId }),
+            },
+          })
+
+          completedTasks++
+        } catch (err: any) {
+          failedTasks++
+          console.error(`[Batch Sim - Bucket] Failed: prompt=${prompt.id} model=${model}: ${err.message}`)
+        }
+
+        // Update progress
+        if (runId) {
+          await prisma.simulationRun.update({
+            where: { id: runId },
+            data: { completedTasks, failedTasks },
+          }).catch(() => {})
+        }
+      }
+    }
+
+    if (runId) {
+      await prisma.simulationRun.update({
+        where: { id: runId },
+        data: {
+          status: failedTasks === totalTasks ? 'FAILED' : 'COMPLETED',
+          completedTasks,
+          failedTasks,
+          completedAt: new Date(),
+        },
+      }).catch(() => {})
+    }
+
+    console.log(`[Batch Simulation - Bucket] Done: ${completedTasks} completed, ${failedTasks} failed`)
+  }
 }
 
 export interface SimulationService {
@@ -2090,6 +2453,12 @@ export interface SimulationService {
   ): Promise<void>
   runBatchSimulation(
     companyId: string,
+    models?: string[],
+    runId?: string,
+  ): Promise<void>
+  runBatchSimulationForPrompts(
+    companyId: string,
+    promptIds: string[],
     models?: string[],
     runId?: string,
   ): Promise<void>

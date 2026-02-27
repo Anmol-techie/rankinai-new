@@ -1,6 +1,7 @@
 import axios from 'axios'
 import prisma from '../lib/db'
 import { openai } from '../lib/openai'
+import { trackTokenUsage } from './token-tracking.service'
 
 export interface DiscoveredCompetitor {
   name: string
@@ -97,6 +98,19 @@ export class CompetitorService {
       response_format: { type: 'json_object' },
       max_completion_tokens: 4000,
     })
+
+    // Track onboarding tokens (competitor discovery)
+    if (company?.id) {
+      trackTokenUsage({
+        companyId: company.id,
+        userId: 'system',
+        aiProvider: 'openai',
+        aiModel: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+        callType: 'onboarding',
+        inputTokens: response.usage?.prompt_tokens ?? 0,
+        outputTokens: response.usage?.completion_tokens ?? 0,
+      }).catch(() => {})
+    }
 
     const result = response.choices[0].message.content
     if (!result) {

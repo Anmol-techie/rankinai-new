@@ -1,6 +1,7 @@
 import { ScrapedContent } from './scraping.service'
 import { openai, shouldLogLLM } from '../lib/openai'
 import prisma from '../lib/db'
+import { trackTokenUsage } from './token-tracking.service'
 
 export interface CompanyAnalysis {
   companyName: string
@@ -26,13 +27,13 @@ export class AnalysisService {
   /**
    * Analyze scraped content to extract company information
    */
-  async analyzeCompany(scrapedPages: ScrapedContent[]): Promise<CompanyAnalysis> {
+  async analyzeCompany(scrapedPages: ScrapedContent[], companyId?: string, userId?: string): Promise<CompanyAnalysis> {
     try {
       // Combine content from all pages
       const combinedContent = this.preparecontent(scrapedPages)
 
       // Call OpenAI for analysis
-      const analysis = await this.callOpenAI(combinedContent)
+      const analysis = await this.callOpenAI(combinedContent, companyId, userId)
 
       return analysis
     } catch (error) {
@@ -70,7 +71,7 @@ export class AnalysisService {
   /**
    * Call OpenAI API for deep analysis
    */
-  private async callOpenAI(content: string): Promise<CompanyAnalysis> {
+  private async callOpenAI(content: string, companyId?: string, userId?: string): Promise<CompanyAnalysis> {
     const systemPrompt = `You are an expert business analyst specialized in analyzing companies and products. Your task is to extract detailed, accurate information from website content.
 
 Focus on:
@@ -117,6 +118,19 @@ IMPORTANT:
       max_completion_tokens: 4000,
     })
 
+    // Track onboarding tokens
+    if (companyId) {
+      trackTokenUsage({
+        companyId,
+        userId: userId || 'system',
+        aiProvider: 'openai',
+        aiModel: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+        callType: 'onboarding',
+        inputTokens: response.usage?.prompt_tokens ?? 0,
+        outputTokens: response.usage?.completion_tokens ?? 0,
+      }).catch(() => {})
+    }
+
     if (shouldLogLLM()) {
       console.log('OpenAI Response:', JSON.stringify(response, null, 2))
     }
@@ -146,7 +160,7 @@ IMPORTANT:
   /**
    * Generate customer personas based on company analysis
    */
-  async generatePersonas(companyId: string, analysis: CompanyAnalysis): Promise<GeneratedPersona[]> {
+  async generatePersonas(companyId: string, analysis: CompanyAnalysis, userId?: string): Promise<GeneratedPersona[]> {
     try {
       const systemPrompt = `You are an expert at creating realistic customer personas for businesses. Generate detailed, specific personas based on the business information provided.`
 
@@ -193,6 +207,19 @@ Return JSON:
         max_completion_tokens: 2000,
         temperature: 0.8,
       })
+
+      // Track onboarding tokens (persona generation)
+      if (companyId) {
+        trackTokenUsage({
+          companyId,
+          userId: userId || 'system',
+          aiProvider: 'openai',
+          aiModel: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+          callType: 'onboarding',
+          inputTokens: response.usage?.prompt_tokens ?? 0,
+          outputTokens: response.usage?.completion_tokens ?? 0,
+        }).catch(() => {})
+      }
 
       const result = response.choices[0].message.content
       if (!result) {

@@ -2,7 +2,7 @@
 
 import { ReactNode, useState } from 'react'
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard,
@@ -13,6 +13,11 @@ import {
   Settings,
   ChevronLeft,
   ChevronRight,
+  FileText,
+  Link2,
+  ArrowLeft,
+  Plus,
+  LogOut,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -26,12 +31,15 @@ const navItems = [
   { key: 'performance', label: 'Performance', href: 'performance', icon: TrendingUp },
   { key: 'competitors', label: 'Competitors', href: 'competitors', icon: Users },
   { key: 'sources', label: 'Sources', href: 'sources', icon: Globe },
+  // { key: 'prompts', label: 'Prompts', href: 'prompts', icon: FileText },
+  // { key: 'citations', label: 'Citations', href: 'citations', icon: Link2 },
   { key: 'actions', label: 'Actions', href: 'actions', icon: Zap },
   { key: 'settings', label: 'Settings', href: 'settings', icon: Settings },
 ]
 
 export function BeaconShell({ children, companyId }: BeaconShellProps) {
   const pathname = usePathname()
+  const router = useRouter()
   const [collapsed, setCollapsed] = useState(false)
 
   const getActiveKey = () => {
@@ -106,6 +114,48 @@ export function BeaconShell({ children, companyId }: BeaconShellProps) {
             )
           })}
         </nav>
+
+        {/* Bottom actions */}
+        <div className="px-2 pb-4 space-y-1 border-t border-slate-100 pt-3 mt-auto">
+          <Link href="/dashboard" title={collapsed ? 'All Projects' : undefined}>
+            <div className={cn(
+              'flex items-center gap-3 rounded-xl text-sm font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-all cursor-pointer',
+              collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
+            )}>
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>All Projects</span>}
+            </div>
+          </Link>
+          <Link href="/onboarding" title={collapsed ? 'Add Company' : undefined}>
+            <div className={cn(
+              'flex items-center gap-3 rounded-xl text-sm font-semibold text-blue-600 hover:bg-blue-50 transition-all cursor-pointer',
+              collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
+            )}>
+              <Plus className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>Add Company</span>}
+            </div>
+          </Link>
+          <Link href={`/companies/${companyId}/admin`} title={collapsed ? 'Admin Panel' : undefined}>
+            <div className={cn(
+              'flex items-center gap-3 rounded-xl text-sm font-medium text-purple-600 hover:bg-purple-50 transition-all cursor-pointer',
+              collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
+            )}>
+              <Settings className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>Admin Panel</span>}
+            </div>
+          </Link>
+          <button
+            onClick={() => { localStorage.removeItem('token'); router.push('/login') }}
+            title={collapsed ? 'Log Out' : undefined}
+            className={cn(
+              'flex items-center gap-3 rounded-xl text-sm font-medium text-red-500 hover:bg-red-50 transition-all cursor-pointer w-full',
+              collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
+            )}
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!collapsed && <span>Log Out</span>}
+          </button>
+        </div>
       </aside>
 
       {/* Main area offset by sidebar width */}

@@ -3,13 +3,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
-import { AppShell, PageHeader, LoadingState } from '@/components/layouts/app-shell'
+import { PageHeader, LoadingState } from '@/components/layouts/app-shell'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { PlatformIcon } from '@/components/platform-icon'
-import { FileText, TrendingUp, Target, Zap, Search, ChevronRight, Tag, BarChart3, HelpCircle } from 'lucide-react'
+import { FileText, TrendingUp, Target, Zap, Search, ChevronRight, Tag, BarChart3, HelpCircle, Star, Plus } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
 import api from '@/lib/api'
 
@@ -201,6 +201,7 @@ export default function PromptsPage() {
   const [platformFilter, setPlatformFilter] = useState('all')
   const [tagFilter, setTagFilter] = useState('all')
   const [newPrompt, setNewPrompt] = useState('')
+  const [newPromptCategory, setNewPromptCategory] = useState('discovery')
   const [showAddForm, setShowAddForm] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [runningPromptId, setRunningPromptId] = useState<string | null>(null)
@@ -258,7 +259,7 @@ export default function PromptsPage() {
       await api.post('/prompts', {
         companyId,
         promptText: newPrompt,
-        category: 'manual',
+        category: newPromptCategory,
       })
       setNewPrompt('')
       setShowAddForm(false)
@@ -333,6 +334,18 @@ export default function PromptsPage() {
       await loadData()
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to save tags')
+    }
+  }
+
+  const starredCount = prompts.filter(p => p.starred).length
+
+  const toggleStar = async (promptId: string, currentStarred: boolean) => {
+    try {
+      await api.patch(`/beacon/prompts/${promptId}/star`, { starred: !currentStarred })
+      // Optimistically update local state
+      setPrompts(prev => prev.map(p => p.id === promptId ? { ...p, starred: !currentStarred } : p))
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to star prompt')
     }
   }
 
@@ -500,18 +513,18 @@ export default function PromptsPage() {
 
   if (loading) {
     return (
-      <AppShell companyId={companyId}>
+      <div>
         <LoadingState message="Loading prompt intelligence..." />
-      </AppShell>
+      </div>
     )
   }
 
   return (
-    <AppShell companyId={companyId} companyName={company?.name} companyLogoUrl={company?.logoUrl}>
+    <div className="space-y-8">
       <PageHeader
         badge="Prompts"
         title={`${company?.name || 'Brand'} prompt library`}
-        subtitle={`${prompts.length} prompts monitored across answer engines.`}
+        subtitle={`${prompts.length} prompts monitored across answer engines. ⭐ ${starredCount}/3 starred.`}
         logoUrl={company?.logoUrl}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -522,7 +535,11 @@ export default function PromptsPage() {
                 className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                 onClick={() => setShowAddForm(!showAddForm)}
               >
-                {showAddForm ? 'Close editor' : 'Modify Prompts'}
+                {showAddForm ? (
+                  'Cancel'
+                ) : (
+                  <><Plus className="w-3.5 h-3.5 mr-1.5" /> Add Custom Prompt</>
+                )}
               </Button>
             </motion.div>
             <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
@@ -742,14 +759,28 @@ export default function PromptsPage() {
                       <FileText className="w-5 h-5 text-blue-500" />
                       <h3 className="text-lg font-semibold text-slate-900">Add New Prompt</h3>
                     </div>
-                    <div>
-                      <Label className="text-sm font-medium text-slate-700">Prompt Text</Label>
-                      <Input
-                        className="bg-white/80 border-slate-200 mt-1.5 rounded-xl focus:ring-2 focus:ring-blue-500/20"
-                        placeholder="What's the best tool for..."
-                        value={newPrompt}
-                        onChange={(e) => setNewPrompt(e.target.value)}
-                      />
+                    <div className="grid gap-4 md:grid-cols-[1fr_auto]">
+                      <div>
+                        <Label className="text-sm font-medium text-slate-700">Prompt Text</Label>
+                        <Input
+                          className="bg-white/80 border-slate-200 mt-1.5 rounded-xl focus:ring-2 focus:ring-blue-500/20"
+                          placeholder="What's the best tool for..."
+                          value={newPrompt}
+                          onChange={(e) => setNewPrompt(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-sm font-medium text-slate-700">Category</Label>
+                        <select
+                          className="mt-1.5 h-10 w-full min-w-[160px] rounded-xl border border-slate-200 bg-white/80 px-3 text-sm font-medium text-slate-700 focus:ring-2 focus:ring-blue-500/20"
+                          value={newPromptCategory}
+                          onChange={(e) => setNewPromptCategory(e.target.value)}
+                        >
+                          <option value="discovery">Discovery</option>
+                          <option value="comparison">Comparison</option>
+                          <option value="trust_validation">Trust & Validation</option>
+                        </select>
+                      </div>
                     </div>
                     <div className="flex gap-2">
                       <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
@@ -1025,7 +1056,18 @@ export default function PromptsPage() {
                                     <PlatformIcon key={platform} platform={platform} />
                                   ))}
                                 </div>
-                                <div className="flex justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+                                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    className={`p-1.5 rounded-lg transition-all ${
+                                      prompt.starred
+                                        ? 'text-amber-500 hover:text-amber-600'
+                                        : 'text-slate-300 hover:text-amber-400'
+                                    }`}
+                                    onClick={() => toggleStar(prompt.id, prompt.starred)}
+                                    title={prompt.starred ? 'Unstar prompt' : starredCount >= 3 ? 'Max 3 starred prompts' : 'Star prompt'}
+                                  >
+                                    <Star className="w-4 h-4" fill={prompt.starred ? 'currentColor' : 'none'} />
+                                  </button>
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -1394,6 +1436,6 @@ export default function PromptsPage() {
             )}
 
       </div>
-    </AppShell>
+    </div>
   )
 }

@@ -58,10 +58,21 @@ export function EvidenceBlock({
               </span>
             )}
             {source && (
-              <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
-                {source}
-                {sourceUrl && <ExternalLink className="w-2.5 h-2.5" />}
-              </span>
+              sourceUrl ? (
+                <a
+                  href={sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[10px] text-blue-500 hover:text-blue-700 hover:underline transition-colors"
+                >
+                  {source}
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
+                  {source}
+                </span>
+              )
             )}
             {timestamp && (
               <span className="text-[10px] text-slate-400">{timestamp}</span>

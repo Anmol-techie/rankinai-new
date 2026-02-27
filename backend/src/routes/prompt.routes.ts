@@ -150,6 +150,10 @@ router.post('/', async (req: AuthRequest, res, next) => {
       tags: z.array(z.string()).optional(),
     }).parse(req.body)
 
+    // Get company's primary region for the prompt
+    const company = await prisma.company.findUnique({ where: { id: companyId }, select: { primaryRegion: true } })
+    const region = company?.primaryRegion || 'GLOBAL'
+
     const prompt = await prisma.prompt.create({
       data: {
         companyId,
@@ -159,6 +163,7 @@ router.post('/', async (req: AuthRequest, res, next) => {
         intent,
         targetPersona,
         tags: tags || [],
+        region,
         isActive: true,
       },
     })

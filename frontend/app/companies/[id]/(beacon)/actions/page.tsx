@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useMemo } from 'react'
-import { useParams } from 'next/navigation'
+import { useParams, useRouter } from 'next/navigation'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -23,6 +23,7 @@ import {
   Bot,
   Lightbulb,
   ClipboardList,
+  ArrowRight,
 } from 'lucide-react'
 import api from '@/lib/api'
 import { useBeaconFilters } from '@/stores/beacon-filters'
@@ -46,6 +47,11 @@ interface Action {
   reason: string
   impactArea: string
   evidenceType: string
+  metadata?: {
+    affectedPrompts?: Array<{ id: string; text: string; detail?: string; lostModels?: string[]; lostTo?: string[] }>
+    topThreat?: { name: string; promptCount: number; promptIds: string[] }
+    models?: string[]
+  } | null
   status: string
   completedAt: string | null
   createdAt: string
@@ -87,8 +93,8 @@ export default function BeaconActionsPage() {
 
   // Build query params from shared filters
   const filterParams = new URLSearchParams()
-  if (timeRange !== '7d') filterParams.set('timeRange', timeRange)
-  if (model !== 'All Models') filterParams.set('model', model)
+  filterParams.set('timeRange', timeRange)
+  filterParams.set('model', model)
   const qs = filterParams.toString() ? `?${filterParams}` : ''
 
   // Filters
@@ -104,11 +110,28 @@ export default function BeaconActionsPage() {
   // Completed section
   const [completedExpanded, setCompletedExpanded] = useState(false)
 
+  const [generating, setGenerating] = useState(false)
+
   // ── Queries ─────────────────────────────────────────────────────────
   const actionsQuery = useQuery<{ actions: Action[] }>({
     queryKey: ['beacon', companyId, 'actions', 'all', timeRange, model],
     queryFn: () => api.get(`/beacon/company/${companyId}/actions?status=all${qs ? '&' + filterParams.toString() : ''}`).then(r => r.data),
   })
+
+  // ── Generate actions ────────────────────────────────────────────────
+  const generateActions = async () => {
+    try {
+      setGenerating(true)
+      await api.post(`/beacon/company/${companyId}/actions/generate`)
+      queryClient.invalidateQueries({ queryKey: ['beacon', companyId, 'actions'] })
+      queryClient.invalidateQueries({ queryKey: ['beacon', companyId, 'top-action'] })
+      showToast('success', 'Actions Generated', 'New action items have been created based on your simulation data.')
+    } catch (err: any) {
+      showToast('error', 'Generation Failed', err.response?.data?.message || 'Could not generate actions.')
+    } finally {
+      setGenerating(false)
+    }
+  }
 
   // ── Mutations ───────────────────────────────────────────────────────
   const updateStatus = useMutation({
@@ -181,20 +204,41 @@ export default function BeaconActionsPage() {
   return (
     <div className="space-y-6">
       {/* Page heading */}
-      <div>
-        <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Actions</h2>
-        <p className="text-sm text-slate-500 mt-1">
-          Prioritized recommendations to improve your brand&apos;s AI presence.
-        </p>
+      <div className="flex items-start justify-between">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Actions</h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Prioritized recommendations to improve your brand&apos;s AI presence.
+          </p>
+        </div>
+        <motion.button
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.98 }}
+          onClick={generateActions}
+          disabled={generating}
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-slate-900 to-slate-800 text-white text-sm font-semibold shadow-lg shadow-slate-900/20 hover:from-slate-800 hover:to-slate-700 disabled:opacity-60 disabled:cursor-not-allowed transition-all"
+        >
+          {generating ? (
+            <>
+              <div className="animate-spin rounded-full h-4 w-4 border-2 border-white/30 border-t-white" />
+              Analyzing…
+            </>
+          ) : (
+            <>
+              <Sparkles className="w-4 h-4" />
+              Generate Actions
+            </>
+          )}
+        </motion.button>
       </div>
 
       {/* ── 1. Summary Strip ──────────────────────────────────────────── */}
       <SummaryStrip
         items={[
-          { label: 'High Priority Actions', value: highPriorityCount, icon: <AlertTriangle className="w-4 h-4 text-red-500" /> },
+          { label: 'High Priority Actions', value: highPriorityCount, icon: <AlertTriangle className="w-4 h-4 text-red-500" />, tooltip: 'The number of open actions marked as high priority based on potential visibility or trust impact.' },
           { label: 'Est. Visibility Uplift', value: estimatedUplift, icon: <TrendingUp className="w-4 h-4 text-emerald-500" />, tooltip: 'A projected improvement range based on the expected impact of completing recommended actions.' },
-          { label: 'Actions In Progress', value: inProgressCount, icon: <Clock className="w-4 h-4 text-amber-500" /> },
-          { label: 'Recently Resolved', value: recentlyResolved, icon: <CheckCircle2 className="w-4 h-4 text-emerald-500" /> },
+          { label: 'Actions In Progress', value: inProgressCount, icon: <Clock className="w-4 h-4 text-amber-500" />, tooltip: 'Actions that have been started but not yet completed or dismissed.' },
+          { label: 'Recently Resolved', value: recentlyResolved, icon: <CheckCircle2 className="w-4 h-4 text-emerald-500" />, tooltip: 'Actions completed or dismissed within the selected time period.' },
         ]}
       />
 
@@ -253,8 +297,33 @@ export default function BeaconActionsPage() {
               (search || priorityFilter !== 'All' || statusFilter !== 'All' || impactFilter !== 'All' || evidenceFilter !== 'All')
                 ? 'Try adjusting your filters to see more actions.'
                 : allActions.length === 0
-                  ? 'Complete a run to get recommendations.'
+                  ? 'Click "Generate Actions" to analyze your simulation data and get recommendations.'
                   : 'You are in a strong position.'
+            }
+            action={
+              allActions.length === 0 && !(search || priorityFilter !== 'All' || statusFilter !== 'All' || impactFilter !== 'All' || evidenceFilter !== 'All')
+                ? (
+                  <motion.button
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.98 }}
+                    onClick={generateActions}
+                    disabled={generating}
+                    className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-slate-900 to-slate-800 text-white text-sm font-semibold shadow-lg shadow-slate-900/20 hover:from-slate-800 hover:to-slate-700 disabled:opacity-60"
+                  >
+                    {generating ? (
+                      <>
+                        <div className="animate-spin rounded-full h-4 w-4 border-2 border-white/30 border-t-white" />
+                        Analyzing…
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        Generate Actions
+                      </>
+                    )}
+                  </motion.button>
+                )
+                : undefined
             }
             className="py-12"
           />
@@ -322,6 +391,7 @@ export default function BeaconActionsPage() {
           <ActionDrawerContent
             action={drawerAction}
             onCopyBrief={() => copyBrief(drawerAction)}
+            companyId={companyId}
           />
         )}
       </RightDrawer>
@@ -525,11 +595,94 @@ function DismissedSection({
 function ActionDrawerContent({
   action,
   onCopyBrief,
+  companyId,
 }: {
   action: Action
   onCopyBrief: () => void
+  companyId: string
 }) {
   const config = priorityConfig[action.priority] ?? priorityConfig.MEDIUM
+  const router = useRouter()
+
+  // Fetch real prompt evidence based on action type
+  const evidenceQuery = useQuery({
+    queryKey: ['beacon', companyId, 'action-evidence', action.id, action.impactArea],
+    queryFn: async () => {
+      // Determine which bucket to query
+      let bucket: string
+      if (action.impactArea === 'sentiment') bucket = 'trust'
+      else if (action.title.toLowerCase().includes('comparison') || action.title.toLowerCase().includes('losing head')) bucket = 'comparison'
+      else bucket = 'discovery'
+
+      const res = await api.get(`/beacon/company/${companyId}/${bucket}`)
+      return { data: res.data, bucket }
+    },
+    staleTime: 60_000,
+  })
+
+  // Extract affected prompts — prefer metadata (has model-level accuracy), fallback to re-deriving from evidence
+  const affectedPrompts: { id: string; text: string; category: string; detail: string }[] = useMemo(() => {
+    const meta = action.metadata
+    // If backend stored affected prompts in metadata, use them directly
+    if (meta?.affectedPrompts?.length) {
+      const isComparison = action.title.toLowerCase().includes('comparison') || action.title.toLowerCase().includes('losing head')
+      const isTrust = action.impactArea === 'sentiment'
+      const category = isTrust ? 'trust_validation' : isComparison ? 'comparison' : 'discovery'
+      return meta.affectedPrompts.map((p: any) => ({
+        id: p.id,
+        text: p.text,
+        category,
+        detail: p.detail || (p.lostTo?.length ? `Lost to ${p.lostTo.join(', ')}` : p.lostModels?.length ? `Lost on ${p.lostModels.join(', ')}` : ''),
+      }))
+    }
+    // Fallback: derive from evidence query (for old actions without metadata)
+    if (!evidenceQuery.data) return []
+    const { data, bucket } = evidenceQuery.data
+    const prompts = data?.prompts ?? []
+
+    if (action.impactArea === 'sentiment') {
+      return prompts
+        .filter((p: any) => p.sentiment === 'negative')
+        .map((p: any) => ({ id: p.promptId, text: p.promptText, category: 'trust_validation', detail: `Sentiment: ${p.sentiment}` }))
+    } else if (bucket === 'comparison') {
+      // Show prompts where we lose on ANY model (not just overall)
+      return prompts
+        .filter((p: any) => {
+          if (p.outcome === 'loss') return true
+          // Also include ties/wins that have per-model losses
+          const models = p.modelComparisons || []
+          return models.some((m: any) => m.outcome === 'loss')
+        })
+        .map((p: any) => {
+          const models = p.modelComparisons || []
+          const lostModels = models.filter((m: any) => m.outcome === 'loss').map((m: any) => m.model)
+          const detail = p.outcome === 'loss'
+            ? `Lost to ${p.topCompetitor || 'competitor'}`
+            : `Lost on ${lostModels.join(', ')} (overall: ${p.outcome})`
+          return { id: p.promptId, text: p.promptText, category: 'comparison', detail }
+        })
+    } else {
+      return prompts
+        .filter((p: any) => p.visibilityRate === 0)
+        .map((p: any) => ({ id: p.promptId, text: p.promptText, category: 'discovery', detail: 'Not mentioned' }))
+    }
+  }, [evidenceQuery.data, action])
+
+  // Extract actual models used — prefer metadata
+  const modelsUsed: string[] = useMemo(() => {
+    const meta = action.metadata
+    if (meta?.models?.length) return meta.models
+    if (!evidenceQuery.data) return []
+    const prompts = evidenceQuery.data.data?.prompts ?? []
+    const models = new Set<string>()
+    for (const p of prompts) {
+      const comparisons = p.modelComparisons || p.modelResults || p.modelTrustOutputs || []
+      for (const m of comparisons) {
+        if (m.model) models.add(m.model)
+      }
+    }
+    return Array.from(models)
+  }, [evidenceQuery.data, action])
 
   return (
     <div className="space-y-0">
@@ -549,51 +702,53 @@ function ActionDrawerContent({
         </div>
       </DrawerSection>
 
-      {/* Why Generated */}
-      <DrawerSection title="Why This Was Generated" subtitle="The signal that triggered this action">
-        <div className="rounded-lg bg-amber-50/60 border border-amber-200/40 p-3">
-          <div className="flex items-start gap-2">
-            <Lightbulb className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-800 leading-relaxed">
-              This action was generated based on <span className="font-semibold">{action.evidenceType}</span> evidence
-              analyzing your brand&apos;s presence in the <span className="font-semibold">{action.impactArea}</span> area.
-              {action.priority === 'HIGH' && ' Marked as high priority due to significant impact potential.'}
-              {action.priority === 'MEDIUM' && ' Moderate impact expected with reasonable implementation effort.'}
-              {action.priority === 'LOW' && ' Low urgency but still beneficial for long-term visibility.'}
-            </p>
+      {/* Affected Prompts — real data, clickable */}
+      <DrawerSection title={`Affected Prompts (${affectedPrompts.length})`} subtitle="Click to view in Performance">
+        {evidenceQuery.isLoading ? (
+          <div className="text-xs text-slate-400 animate-pulse">Loading prompt evidence...</div>
+        ) : affectedPrompts.length > 0 ? (
+          <div className="space-y-1.5 max-h-[300px] overflow-y-auto">
+            {affectedPrompts.map((p, i) => (
+              <button
+                key={p.id}
+                onClick={() => {
+                  const tab = p.category === 'comparison' ? 'comparison' : p.category === 'trust_validation' ? 'trust' : 'discovery'
+                  router.push(`/companies/${companyId}/performance?tab=${tab}&highlight=${p.id}`)
+                }}
+                className="w-full flex items-start gap-3 p-3 rounded-xl border border-slate-200/50 bg-white hover:bg-indigo-50/40 hover:border-indigo-200/50 transition-all duration-200 text-left group"
+              >
+                <span className="shrink-0 w-5 h-5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold flex items-center justify-center mt-0.5 group-hover:bg-indigo-100 group-hover:text-indigo-600">
+                  {i + 1}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-medium text-slate-800 group-hover:text-indigo-700 truncate">{p.text}</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">{p.detail}</p>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-indigo-500 shrink-0 mt-1 transition-colors" />
+              </button>
+            ))}
           </div>
-        </div>
+        ) : (
+          <p className="text-xs text-slate-400">No specific prompts matched this action.</p>
+        )}
       </DrawerSection>
 
-      {/* Prompt Evidence */}
-      <DrawerSection title="Prompt Evidence" subtitle="Prompts where this gap was observed">
-        <EvidenceBlock
-          quote={`Analysis of AI responses revealed a gap in ${action.impactArea} coverage. "${action.title}" addresses this directly.`}
-          source="Beacon Analysis"
-          model={action.evidenceType === 'simulation' ? 'Multi-model' : undefined}
-          timestamp={new Date(action.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-        />
-      </DrawerSection>
-
-      {/* Source Evidence */}
-      <DrawerSection title="Source Evidence" subtitle="External signals supporting this action">
-        <EvidenceBlock
-          quote={action.reason}
-          source={action.evidenceType === 'citation' ? 'Citation Analysis' : action.evidenceType === 'leaderboard' ? 'Competitive Leaderboard' : 'Simulation Results'}
-          icon={<ClipboardList className="w-4 h-4" />}
-        />
-      </DrawerSection>
-
-      {/* Model Evidence */}
-      <DrawerSection title="Model Evidence" subtitle="Which AI models surface this gap">
-        <div className="flex items-center gap-2 flex-wrap">
-          {['GPT-4', 'Claude', 'Gemini'].map((model) => (
-            <span key={model} className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-1 rounded-full">
-              <Bot className="w-3 h-3" />
-              {model}
-            </span>
-          ))}
-        </div>
+      {/* Model Evidence — real models */}
+      <DrawerSection title="Model Evidence" subtitle="AI models where this gap was observed">
+        {modelsUsed.length > 0 ? (
+          <div className="flex items-center gap-2 flex-wrap">
+            {modelsUsed.map((model) => (
+              <span key={model} className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100/80 px-2.5 py-1 rounded-full border border-slate-200/50">
+                <Bot className="w-3 h-3" />
+                {model}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs text-slate-400">Loading...</span>
+          </div>
+        )}
       </DrawerSection>
 
       {/* Suggested Execution Plan */}

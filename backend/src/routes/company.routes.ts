@@ -941,6 +941,20 @@ Return JSON:
       temperature: 0.8,
     })
 
+    // Track onboarding tokens (persona generation)
+    const { trackTokenUsage } = await import('../services/token-tracking.service')
+    if (company?.id && response.usage) {
+      trackTokenUsage({
+        companyId: company.id,
+        userId: 'system',
+        aiProvider: 'openai',
+        aiModel: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+        callType: 'onboarding',
+        inputTokens: response.usage.prompt_tokens ?? 0,
+        outputTokens: response.usage.completion_tokens ?? 0,
+      }).catch(() => {})
+    }
+
     const result = response.choices[0].message.content
     if (!result) {
       throw new Error('No response from OpenAI')
@@ -977,7 +991,7 @@ async function analyzeCompanyAsync(companyId: string, websiteUrl: string) {
     // Step 2: Analyze content
     let analysis
     try {
-      analysis = await analysisService.analyzeCompany(scrapedPages)
+      analysis = await analysisService.analyzeCompany(scrapedPages, companyId)
     } catch (analysisError) {
       console.error('AI Analysis failed, using basic extraction:', analysisError)
       // Fallback: Use basic data extraction

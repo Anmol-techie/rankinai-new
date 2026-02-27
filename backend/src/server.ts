@@ -19,6 +19,7 @@ import notificationRoutes from './routes/notification.routes'
 import queueRoutes from './routes/queue.routes'
 import exportRoutes from './routes/export.routes'
 import shareRoutes from './routes/share.routes'
+import adminRoutes from './routes/admin.routes'
 import schedulerService from './services/scheduler.service'
 import { errorHandler } from './middleware/error.middleware'
 import { generalLimiter, authLimiter, analystLimiter } from './middleware/rate-limit.middleware'
@@ -105,6 +106,7 @@ app.use('/api/notifications', notificationRoutes)
 app.use('/api/queue', queueRoutes)
 app.use('/api/export', exportRoutes)
 app.use('/api/share', shareRoutes)
+app.use('/api/admin', adminRoutes)
 
 // Sentry error handler (must be before app error handler)
 app.use(sentryErrorHandler())

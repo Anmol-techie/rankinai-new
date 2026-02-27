@@ -1,6 +1,8 @@
 'use client'
 
 import { useParams } from 'next/navigation'
+import { useQuery } from '@tanstack/react-query'
+import api from '@/lib/api'
 import { BeaconShell } from '@/components/layouts/beacon-shell'
 import { BeaconHeader } from '@/components/layouts/beacon-header'
 import { ToastNotification } from '@/components/beacon/toast-notification'
@@ -20,11 +22,17 @@ export default function BeaconLayout({
   const { timeRange, model, setTimeRange, setModel } = useBeaconFilters()
   const { toast, dismissToast } = useToast()
 
+  const company = useQuery({
+    queryKey: ['company', companyId],
+    queryFn: () => api.get(`/companies/${companyId}`).then(r => r.data?.company || r.data),
+  })
+
   return (
     <BeaconShell companyId={companyId}>
       <BeaconHeader
-        companyName="Company"
-        location="V1 — Fixed Location"
+        companyName={company.data?.name || 'Loading...'}
+        companyLogoUrl={company.data?.logoUrl}
+        location={company.data?.primaryRegion ? `Region: ${company.data.primaryRegion}` : ''}
         selectedModel={model}
         models={MODEL_OPTIONS as unknown as string[]}
         onModelChange={(m) => setModel(m as typeof model)}

@@ -12,6 +12,7 @@ interface CompetitorRanking {
   avgPosition: number | null    // avg recommendationPosition when mentioned
   mentions: number              // raw count
   firstPositions: number        // raw count
+  platformMentions: Record<string, number>  // e.g. { openai: 5, google: 3 }
   trend: 'up' | 'down' | 'stable'
   rankChange: number
   isYou: boolean
@@ -97,7 +98,7 @@ export class LeaderboardService {
       throw new Error('Company not found')
     }
 
-    // Calculate current rankings
+    // Calculate current rankings — strictly from discovery sims only
     const discoverySimulations = simulations.filter(sim => isDiscoveryCategory(sim.prompt?.category))
     const rankings = this.calculateRankings(discoverySimulations, competitors, company.name)
 
@@ -166,22 +167,40 @@ export class LeaderboardService {
   ): CompetitorRanking[] {
     const totalSims = simulations.length
 
-    const stats: Map<string, { mentions: number; firstPositions: number; positions: number[] }> = new Map()
+    const stats: Map<string, { mentions: number; firstPositions: number; positions: number[]; platformMentions: Map<string, number> }> = new Map()
+
+    const newStat = () => ({ mentions: 0, firstPositions: 0, positions: [], platformMentions: new Map<string, number>() })
 
     // Initialize with company
-    stats.set(companyName.toLowerCase(), { mentions: 0, firstPositions: 0, positions: [] })
+    stats.set(companyName.toLowerCase(), newStat())
 
-    // Initialize competitors
+    // Initialize tracked competitors
     competitors.forEach(c => {
-      stats.set(c.name.toLowerCase(), { mentions: 0, firstPositions: 0, positions: [] })
+      stats.set(c.name.toLowerCase(), newStat())
     })
 
-    // Process simulations
+    // Discover competitors mentioned in discovery simulations only
+    const originalNames = new Map<string, string>() // lowercase → original casing
     simulations.forEach(sim => {
-      // Count company mentions
+      const mc = sim.mentionsCompetitors as any[] || []
+      mc.forEach((mention: any) => {
+        if (mention?.name && mention.mentioned) {
+          const key = mention.name.toLowerCase()
+          if (!originalNames.has(key)) originalNames.set(key, mention.name)
+          if (!stats.has(key)) {
+            stats.set(key, newStat())
+          }
+        }
+      })
+    })
+
+    // Pass 1: Discovery sims — company visibility metrics
+    simulations.forEach(sim => {
+      const platform = (sim as any).aiProvider || 'unknown'
       if (sim.mentionsCompany) {
         const s = stats.get(companyName.toLowerCase())!
         s.mentions++
+        s.platformMentions.set(platform, (s.platformMentions.get(platform) || 0) + 1)
         if (sim.recommendationPosition === 1) {
           s.firstPositions++
         }
@@ -190,7 +209,7 @@ export class LeaderboardService {
         }
       }
 
-      // Count competitor mentions from JSON
+      // Also count competitor mentions from discovery sims
       const mentionsCompetitors = sim.mentionsCompetitors as any[] || []
       const foundInJson = new Set<string>()
       mentionsCompetitors.forEach((mention: any) => {
@@ -200,6 +219,7 @@ export class LeaderboardService {
           if (mention.mentioned && stats.has(key)) {
             const s = stats.get(key)!
             s.mentions++
+            s.platformMentions.set(platform, (s.platformMentions.get(platform) || 0) + 1)
             if (mention.position === 1) {
               s.firstPositions++
             }
@@ -210,8 +230,7 @@ export class LeaderboardService {
         }
       })
 
-      // For competitors not in the JSON (added after simulation ran),
-      // fall back to text search in the raw AI response
+      // Text search fallback for competitors not in JSON
       const responseLower = (sim.responseText as string || '').toLowerCase()
       if (responseLower) {
         competitors.forEach(c => {
@@ -220,11 +239,14 @@ export class LeaderboardService {
             const s = stats.get(c.name.toLowerCase())
             if (s) {
               s.mentions++
+              s.platformMentions.set(platform, (s.platformMentions.get(platform) || 0) + 1)
             }
           }
         })
       }
     })
+
+    // Leaderboard is strictly discovery-only — no Pass 2 for other buckets
 
     const rankings: CompetitorRanking[] = []
 
@@ -235,7 +257,7 @@ export class LeaderboardService {
       logoUrl: string | null,
       isYou: boolean
     ): CompetitorRanking => {
-      const s = stats.get(name.toLowerCase()) || { mentions: 0, firstPositions: 0, positions: [] }
+      const s = stats.get(name.toLowerCase()) || newStat()
       const visibilityRate = totalSims > 0 ? (s.mentions / totalSims) * 100 : 0
       const firstChoiceRate = totalSims > 0 ? (s.firstPositions / totalSims) * 100 : 0
       const avgPosition = s.positions.length > 0
@@ -251,6 +273,7 @@ export class LeaderboardService {
         avgPosition: avgPosition !== null ? Number(avgPosition.toFixed(1)) : null,
         mentions: s.mentions,
         firstPositions: s.firstPositions,
+        platformMentions: Object.fromEntries(s.platformMentions),
         trend: 'stable',
         rankChange: 0,
         isYou,
@@ -260,9 +283,19 @@ export class LeaderboardService {
     // Add company
     rankings.push(buildEntry(companyName, null, null, true))
 
-    // Add competitors
+    // Add tracked competitors
+    const addedNames = new Set<string>([companyName.toLowerCase()])
     competitors.forEach(c => {
+      addedNames.add(c.name.toLowerCase())
       rankings.push(buildEntry(c.name, c.id, c.logoUrl || null, false))
+    })
+
+    // Add untracked competitors discovered from AI responses (have mentions > 0)
+    stats.forEach((s, key) => {
+      if (!addedNames.has(key) && s.mentions > 0) {
+        const properName = originalNames.get(key) || key
+        rankings.push(buildEntry(properName, null, null, false))
+      }
     })
 
     // Sort by visibilityRate descending (same metric as dashboard)
@@ -657,16 +690,21 @@ export class LeaderboardService {
 
     if (!discovered) throw new Error('Discovered competitor not found')
 
-    // Add to main competitors
-    await prisma.competitor.create({
-      data: {
-        companyId: discovered.companyId,
-        name: discovered.name,
-        overview: (discovered.sampleContexts as string[])?.[0] || 'Discovered from AI responses',
-        source: 'SIMULATION_DISCOVERED',
-        confidenceScore: discovered.confidenceScore,
-      },
+    // Add to main competitors (skip if name already exists)
+    const existing = await prisma.competitor.findFirst({
+      where: { companyId: discovered.companyId, name: { equals: discovered.name, mode: 'insensitive' } },
     })
+    if (!existing) {
+      await prisma.competitor.create({
+        data: {
+          companyId: discovered.companyId,
+          name: discovered.name,
+          overview: (discovered.sampleContexts as string[])?.[0] || 'Discovered from AI responses',
+          source: 'SIMULATION_DISCOVERED',
+          confidenceScore: discovered.confidenceScore,
+        },
+      })
+    }
 
     // Mark as tracked
     await prisma.discoveredCompetitor.update({

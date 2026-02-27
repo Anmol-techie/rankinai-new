@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import prisma from '../lib/db'
 import { openai } from '../lib/openai'
+import { trackTokenUsage } from './token-tracking.service'
 
 export interface GeneratedPrompt {
   text: string
@@ -323,9 +324,10 @@ Prompts must be discovery/recommendation queries where AI would suggest, list, c
 TOPIC / CATEGORY:
 ${topic}
 
---- BUSINESS CONTEXT (use lightly; NEVER mention competitor names) ---
-${brandName ? `BRAND NAME (for brand-aware prompts only): ${brandName}` : ''}
+--- BUSINESS CONTEXT ---
+${brandName ? `BRAND NAME: ${brandName}` : ''}
 ${productName ? `PRODUCT/SERVICE (optional): ${productName}` : ''}
+${competitorNames ? `KNOWN COMPETITORS: ${competitorNames}` : ''}
 INDUSTRY / CATEGORY: ${industry}
 WHAT THIS BUSINESS TYPE OFFERS: ${overview}
 ${targetCustomer ? `TARGET CUSTOMER: ${targetCustomer}` : ''}
@@ -346,8 +348,9 @@ Generate exactly ${PromptService.PROMPTS_PER_TOPIC} prompts total:
 Each prompt must include "bucket" with one of: ${bucketTypes.join(', ')}.
 
 Bucket guidance:
-- discovery: category-only suggestions, brand-agnostic.
-- comparison: compare options, tradeoffs, or "A vs B" without competitor names.
+- discovery: category-only suggestions, brand-agnostic. NEVER mention brand or competitor names.
+- comparison: MUST be direct head-to-head comparisons using "${brandName}" vs a specific competitor from the KNOWN COMPETITORS list. Format: "${brandName} vs [Competitor]" style prompts. Compare products, services, features, pricing, quality, experience. Each comparison prompt MUST name both the brand AND one competitor.
+  Examples: "${brandName} vs [Competitor] which is better for [use case]", "Compare ${brandName} and [Competitor] for [specific feature]", "${brandName} or [Competitor] — which offers better [aspect]"
 - trust_validation: ask about trust, safety, legitimacy, reputation, or reviews. MUST ALWAYS mention the brand name.
 
 2) BRAND AWARENESS LABELING
@@ -355,6 +358,7 @@ Bucket guidance:
 - brandAwareness = "known": prompt MUST mention the brand name from context.
 - brandAwareness = "unknown": prompt must NOT mention any brand or competitor names.
 - Discovery bucket must be brandAwareness = "unknown".
+- Comparison bucket must ALWAYS be brandAwareness = "known" (always includes brand name + competitor name).
 - trust_validation bucket must ALWAYS be brandAwareness = "known" (always include the brand name).
 
 3) PROMPTS MUST ASK FOR SUGGESTIONS / RANKINGS (NOT SOLUTIONS)
@@ -416,6 +420,19 @@ If a prompt would NOT realistically make an AI recommend or list options, REMOVE
         temperature: 1.0,
       })
     })
+
+    // Track onboarding tokens (prompt generation)
+    if (response.usage) {
+      trackTokenUsage({
+        companyId: company.id,
+        userId: 'system',
+        aiProvider: 'openai',
+        aiModel: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+        callType: 'onboarding',
+        inputTokens: response.usage.prompt_tokens ?? 0,
+        outputTokens: response.usage.completion_tokens ?? 0,
+      }).catch(() => {})
+    }
 
     const result = response.choices[0].message.content
     if (!result) {
@@ -670,6 +687,232 @@ If a prompt would NOT realistically make an AI recommend or list options, REMOVE
 
     // Save to database
     await this.savePrompts(companyId, prompts)
+
+    return prompts
+  }
+
+  /**
+   * Regenerate prompts for a specific bucket only.
+   * Uses a dedicated per-bucket pipeline with category-specific system/user prompts.
+   */
+  async regenerateBucketPrompts(companyId: string, bucket: string): Promise<GeneratedPrompt[]> {
+    // Load company context
+    const [company, personas] = await Promise.all([
+      prisma.company.findUnique({
+        where: { id: companyId },
+        include: { competitors: true },
+      }),
+      prisma.persona.findMany({
+        where: { companyId, isArchived: false },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ])
+
+    if (!company || !company.analyzedData) {
+      throw new Error('Company not found or not analyzed')
+    }
+
+    const analyzedData = company.analyzedData as any
+    const brandHub = analyzedData.brandHub || {}
+
+    // Build shared context
+    const getString = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+    const listFrom = (v: unknown): string[] => Array.isArray(v) ? v.map(i => getString(i)).filter(Boolean) : []
+
+    const brandName = getString(company.name) || getString(analyzedData.companyName)
+    const industry = getString(analyzedData.industry) || getString(company.industry)
+    const overview = getString(company.overview) || getString(brandHub?.about) || getString(analyzedData.overview)
+    const keyFeatures = listFrom(analyzedData.keyFeatures)
+    const targetAudience = listFrom(analyzedData.targetAudience)
+    const competitorNames = company.competitors.map((c: any) => c.name).filter(Boolean)
+
+    // Region handling
+    const targetRegions = Array.isArray(company.targetRegions) && company.targetRegions.length > 0
+      ? company.targetRegions : ['GLOBAL']
+    const primaryRegion = (company as any).primaryRegion || targetRegions[0] || 'GLOBAL'
+    const isGlobal = primaryRegion === 'GLOBAL'
+    const locationSettings = brandHub?.locationSettings || {}
+    const primaryLocations = Array.isArray(locationSettings.primaryLocations)
+      ? locationSettings.primaryLocations.filter(Boolean) : []
+    const REGION_NAMES: Record<string, string> = {
+      GLOBAL: '', US: 'United States', UK: 'United Kingdom', INDIA: 'India',
+      UAE: 'UAE', EUROPE: 'Europe', CANADA: 'Canada', AUSTRALIA: 'Australia',
+      GERMANY: 'Germany', SINGAPORE: 'Singapore', ASIA_PACIFIC: 'Asia Pacific', LATAM: 'Latin America',
+    }
+    const regionDisplay = REGION_NAMES[primaryRegion] || primaryRegion
+    const locationList = primaryLocations.length > 0 ? primaryLocations : (!isGlobal ? [regionDisplay] : [])
+    const locationString = locationList.join(', ')
+    const isLocationBased = !isGlobal || primaryLocations.length > 0 || Boolean(locationSettings.isLocationBased)
+
+    const locationRule = isLocationBased
+      ? `Every prompt MUST include the location: ${locationString}. NEVER use "near me".`
+      : `Do NOT include any location references.`
+
+    // Count existing prompts for this bucket so we regenerate the same number
+    const existingCount = await prisma.prompt.count({
+      where: { companyId, category: bucket },
+    })
+    const promptCount = existingCount > 0 ? existingCount : 25
+
+    // ── Per-bucket system prompt and user prompt ──
+    let systemPrompt: string
+    let userPrompt: string
+
+    if (bucket === 'discovery') {
+      systemPrompt = `You are an expert at writing realistic, single-sentence AI prompts that real people ask assistants in 2026. These are brand-agnostic discovery prompts — the user is looking for recommendations WITHOUT knowing any specific brand names. Keep them natural, direct, and free of slang or corporate language.`
+
+      userPrompt = `Generate exactly ${promptCount} UNIQUE discovery prompts for this industry.
+
+INDUSTRY: ${industry}
+WHAT THIS CATEGORY OFFERS: ${overview}
+TARGET USERS: ${targetAudience.join(', ')}
+KEY CAPABILITIES TO DISCOVER: ${keyFeatures.join(', ')}
+${locationRule}
+
+RULES:
+- BRAND-AGNOSTIC ONLY: NEVER mention "${brandName}" or any competitor name
+- Each prompt asks for recommendations, top options, best choices, or rankings in this category
+- Prompts should trigger AI to suggest/list/rank businesses in this space
+- brandAwareness must be "unknown" for ALL prompts
+- bucket must be "discovery" for ALL prompts
+- Mix: 25% ultra-short (3-7 words), 55% normal (8-16 words), 20% advanced (17-26 words)
+- All prompts must be 1 sentence
+
+Examples of good discovery prompts:
+- "Best luxury casinos in Goa"
+- "Top floating casino experiences with premium dining"
+- "Which casino in Goa has the best all-inclusive packages for groups"
+
+Return ONLY valid JSON:
+{
+  "prompts": [
+    { "text": "...", "bucket": "discovery", "brandAwareness": "unknown", "lengthType": "ultra_short|normal|advanced", "difficulty": "easy|medium|hard", "specificity": "broad|specific", "targetPersona": "" }
+  ]
+}`
+
+    } else if (bucket === 'comparison') {
+      systemPrompt = `You are an expert at writing realistic head-to-head comparison prompts that real people type into ChatGPT, Gemini, or Perplexity in 2026. These are direct "Brand A vs Brand B" comparisons. The user is comparing specific brands/products they already know about.`
+
+      userPrompt = `Generate exactly ${promptCount} UNIQUE head-to-head comparison prompts.
+
+BRAND: ${brandName}
+COMPETITORS: ${competitorNames.join(', ')}
+INDUSTRY: ${industry}
+WHAT THEY OFFER: ${overview}
+KEY FEATURES TO COMPARE: ${keyFeatures.join(', ')}
+${locationRule}
+
+RULES:
+- EVERY prompt MUST mention "${brandName}" AND at least one competitor from the list above
+- Format: "${brandName} vs [Competitor]" style — direct head-to-head comparisons
+- Compare specific aspects: pricing, food quality, entertainment, service, gaming options, ambiance, packages, reviews, value for money, etc.
+- Distribute competitors evenly — don't use the same competitor for every prompt
+- brandAwareness must be "known" for ALL prompts
+- bucket must be "comparison" for ALL prompts
+- Mix: 25% ultra-short (3-7 words), 55% normal (8-16 words), 20% advanced (17-26 words)
+- All prompts must be 1 sentence
+
+Examples:
+- "${brandName} vs ${competitorNames[0] || 'Competitor'} which is better"
+- "Compare ${brandName} and ${competitorNames[1] || 'Competitor'} for food and entertainment"
+- "${brandName} or ${competitorNames[2] || 'Competitor'} — better value for money in Goa"
+- "Is ${brandName} better than ${competitorNames[0] || 'Competitor'} for VIP gaming"
+
+Return ONLY valid JSON:
+{
+  "prompts": [
+    { "text": "...", "bucket": "comparison", "brandAwareness": "known", "lengthType": "ultra_short|normal|advanced", "difficulty": "easy|medium|hard", "specificity": "broad|specific", "targetPersona": "" }
+  ]
+}`
+
+    } else {
+      // trust_validation
+      systemPrompt = `You are an expert at writing realistic trust and reputation prompts that real people type into AI assistants in 2026. These prompts ask about a brand's trustworthiness, safety, legitimacy, reviews, and reputation. The user already knows the brand and wants to validate it before visiting/purchasing.`
+
+      userPrompt = `Generate exactly ${promptCount} UNIQUE trust validation prompts.
+
+BRAND: ${brandName}
+INDUSTRY: ${industry}
+WHAT THEY OFFER: ${overview}
+${locationRule}
+
+RULES:
+- EVERY prompt MUST mention "${brandName}" by name
+- Prompts ask about: trust, safety, legitimacy, reputation, reviews, complaints, scams, reliability, customer experiences, red flags
+- These are "should I trust this brand?" style queries
+- brandAwareness must be "known" for ALL prompts
+- bucket must be "trust_validation" for ALL prompts
+- Mix: 25% ultra-short (3-7 words), 55% normal (8-16 words), 20% advanced (17-26 words)
+- All prompts must be 1 sentence
+
+Examples:
+- "Is ${brandName} safe and trustworthy"
+- "${brandName} reviews and complaints"
+- "Is ${brandName} legit or are there any scam reports"
+- "What do people say about ${brandName} service quality and safety"
+- "Should I trust ${brandName} for a luxury gaming experience in Goa"
+
+Return ONLY valid JSON:
+{
+  "prompts": [
+    { "text": "...", "bucket": "trust_validation", "brandAwareness": "known", "lengthType": "ultra_short|normal|advanced", "difficulty": "easy|medium|hard", "specificity": "broad|specific", "targetPersona": "" }
+  ]
+}`
+    }
+
+    // Delete existing prompts in this bucket
+    await prisma.prompt.deleteMany({
+      where: { companyId, category: bucket },
+    })
+
+    // Call OpenAI with the dedicated prompt
+    console.log(`[Regenerate] Generating ${promptCount} ${bucket} prompts for ${brandName}`)
+    const response = await this.withRetry(async () => {
+      return openai.chat.completions.create({
+        model: process.env.OPENAI_MODEL || 'gpt-4.1-2025-04-14',
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        response_format: { type: 'json_object' },
+        max_completion_tokens: 8000,
+        temperature: 1.0,
+      })
+    })
+
+    const result = response.choices[0].message.content
+    if (!result) throw new Error('No response from OpenAI')
+
+    let parsed: any
+    try {
+      parsed = JSON.parse(result)
+    } catch {
+      const match = result.match(/\{[\s\S]*\}/)
+      if (!match) throw new Error('Failed to parse response')
+      parsed = JSON.parse(match[0])
+    }
+
+    const rawPrompts: GeneratedPrompt[] = Array.isArray(parsed.prompts)
+      ? parsed.prompts.map((p: any) => ({
+          text: (p.text || p.script || p.prompt || '').trim(),
+          bucket: p.bucket || bucket,
+          brandAwareness: p.brandAwareness,
+          lengthType: p.lengthType,
+          difficulty: p.difficulty,
+          specificity: p.specificity,
+          targetPersona: (p.targetPersona || '').trim(),
+          region: primaryRegion,
+        }))
+      : []
+
+    // Normalize and filter
+    const prompts = this.normalizePrompts(rawPrompts)
+    console.log(`[Regenerate] Generated ${prompts.length} valid ${bucket} prompts`)
+
+    // Save
+    if (prompts.length > 0) {
+      await this.savePrompts(companyId, prompts)
+    }
 
     return prompts
   }

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'next/navigation'
-import { AppShell, PageHeader, LoadingState } from '@/components/layouts/app-shell'
+import { PageHeader, LoadingState } from '@/components/layouts/app-shell'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { PlatformIcon, getPlatformLabel } from '@/components/platform-icon'
@@ -267,14 +267,14 @@ export default function CitationsPage() {
 
   if (loading) {
     return (
-      <AppShell companyId={companyId}>
+      <div>
         <LoadingState message="Loading citations..." />
-      </AppShell>
+      </div>
     )
   }
 
   return (
-    <AppShell companyId={companyId} companyName={company?.name} companyLogoUrl={company?.logoUrl}>
+    <div className="space-y-8">
       <PageHeader
         badge="Citations"
         title={`${company?.name || 'Your Brand'} citation coverage`}
@@ -308,22 +308,46 @@ export default function CitationsPage() {
           <div className="space-y-4">
             <div className="grid gap-4 md:grid-cols-4">
               <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-5 shadow-sm">
-                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Sources</p>
+                <div className="flex items-center gap-1">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Sources</p>
+                  <div className="group/tip relative">
+                    <svg className="w-3 h-3 text-slate-300 cursor-help" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" strokeWidth="2"/><path d="M12 16v-4M12 8h.01" strokeWidth="2" strokeLinecap="round"/></svg>
+                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 p-2.5 rounded-lg bg-slate-900 text-white text-[11px] leading-relaxed opacity-0 invisible group-hover/tip:opacity-100 group-hover/tip:visible transition-all duration-150 pointer-events-none z-50 shadow-lg">The total number of unique web pages cited by AI models across all responses.<div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 w-2 h-2 bg-slate-900 rotate-45" /></div>
+                  </div>
+                </div>
                 <p className="text-3xl font-bold text-slate-900 mt-2">{citationStats.totalSources}</p>
                 <p className="text-xs text-slate-500 mt-1">Unique pages cited</p>
               </div>
               <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-5 shadow-sm">
-                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Citations</p>
+                <div className="flex items-center gap-1">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Citations</p>
+                  <div className="group/tip relative">
+                    <svg className="w-3 h-3 text-slate-300 cursor-help" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" strokeWidth="2"/><path d="M12 16v-4M12 8h.01" strokeWidth="2" strokeLinecap="round"/></svg>
+                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 p-2.5 rounded-lg bg-slate-900 text-white text-[11px] leading-relaxed opacity-0 invisible group-hover/tip:opacity-100 group-hover/tip:visible transition-all duration-150 pointer-events-none z-50 shadow-lg">The total number of times any source URL was cited across all AI model responses. One page can be cited multiple times.<div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 w-2 h-2 bg-slate-900 rotate-45" /></div>
+                  </div>
+                </div>
                 <p className="text-3xl font-bold text-slate-900 mt-2">{citationStats.totalCitations}</p>
                 <p className="text-xs text-slate-500 mt-1">Across all responses</p>
               </div>
               <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-5 shadow-sm">
-                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">{company?.name} Mentioned</p>
+                <div className="flex items-center gap-1">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">{company?.name} Mentioned</p>
+                  <div className="group/tip relative">
+                    <svg className="w-3 h-3 text-slate-300 cursor-help" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" strokeWidth="2"/><path d="M12 16v-4M12 8h.01" strokeWidth="2" strokeLinecap="round"/></svg>
+                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 p-2.5 rounded-lg bg-slate-900 text-white text-[11px] leading-relaxed opacity-0 invisible group-hover/tip:opacity-100 group-hover/tip:visible transition-all duration-150 pointer-events-none z-50 shadow-lg">The number of unique citation sources that specifically mention or reference your brand.<div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 w-2 h-2 bg-slate-900 rotate-45" /></div>
+                  </div>
+                </div>
                 <p className="text-3xl font-bold text-emerald-600 mt-2">{enhancedStats?.companyMentionedInSources || 0}</p>
                 <p className="text-xs text-slate-500 mt-1">Sources citing {company?.name}</p>
               </div>
               <div className="rounded-2xl bg-white/80 border border-slate-200/70 p-5 shadow-sm">
-                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Page Mentions</p>
+                <div className="flex items-center gap-1">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Page Mentions</p>
+                  <div className="group/tip relative">
+                    <svg className="w-3 h-3 text-slate-300 cursor-help" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" strokeWidth="2"/><path d="M12 16v-4M12 8h.01" strokeWidth="2" strokeLinecap="round"/></svg>
+                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 p-2.5 rounded-lg bg-slate-900 text-white text-[11px] leading-relaxed opacity-0 invisible group-hover/tip:opacity-100 group-hover/tip:visible transition-all duration-150 pointer-events-none z-50 shadow-lg">The number of individual web pages that contain a direct mention of your brand name in their content.<div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 w-2 h-2 bg-slate-900 rotate-45" /></div>
+                  </div>
+                </div>
                 <p className="text-3xl font-bold text-blue-600 mt-2">{citationStats.mentionedCount}</p>
                 <p className="text-xs text-slate-500 mt-1">Pages mentioning {company?.name}</p>
               </div>
@@ -884,6 +908,6 @@ export default function CitationsPage() {
           </div>
         )}
       </div>
-    </AppShell>
+    </div>
   )
 }

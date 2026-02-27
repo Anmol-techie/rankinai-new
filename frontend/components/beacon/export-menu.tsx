@@ -30,15 +30,15 @@ const CSV_OPTIONS = [
 
 function timeRangeToDays(range: string): number {
   switch (range) {
-    case '24h': return 1
-    case '7d': return 7
-    case '30d': return 30
-    case '90d': return 90
+    case '7': return 7
+    case '30': return 30
+    case '90': return 90
+    case 'latest': return 30
     default: return 30
   }
 }
 
-export function ExportMenu({ companyId, timeRange = '30d' }: ExportMenuProps) {
+export function ExportMenu({ companyId, timeRange = '30' }: ExportMenuProps) {
   const [open, setOpen] = useState(false)
   const [csvOpen, setCsvOpen] = useState(false)
   const [loading, setLoading] = useState<string | null>(null)

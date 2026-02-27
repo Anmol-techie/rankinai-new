@@ -101,6 +101,7 @@ model Company {
   alerts                Alert[]
   actions               Action[]
   notifications         Notification[]
+  tokenUsages           TokenUsage[]
   shareLinks            ShareLink[]
 }
 
@@ -164,6 +165,7 @@ model Competitor {
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
+  @@unique([companyId, name])
   @@index([companyId, region])
 }
 
@@ -506,6 +508,7 @@ model Action {
   reason       String    @default("") @db.Text
   impactArea   String    @default("general") // e.g. "visibility", "citations", "sentiment"
   evidenceType String    @default("manual") // e.g. "simulation", "citation", "leaderboard"
+  metadata     Json?     // Extra structured data: affectedPromptIds, topThreat, models, etc.
   status       String    @default("open") // open, completed, dismissed
   completedAt  DateTime?
   createdAt    DateTime  @default(now())
@@ -546,4 +549,30 @@ model ShareLink {
 
   @@index([companyId])
   @@index([token])
+}
+
+model TokenUsage {
+  id            String   @id @default(uuid())
+  companyId     String
+  userId        String
+  promptId      String?
+  simulationId  String?
+  aiProvider    String   // openai, gemini, perplexity
+  aiModel       String   // gpt-4.1-2025-04-14, gemini-2.0-flash, etc.
+  callType      String   @default("simulation") // onboarding, simulation, citation
+  region        String   @default("GLOBAL")
+  inputTokens   Int      @default(0)
+  outputTokens  Int      @default(0)
+  totalTokens   Int      @default(0)
+  searchQueries Int      @default(0) // web search / grounding query count
+  costUsd       Float    @default(0) // estimated cost in USD
+  createdAt     DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([userId])
+  @@index([aiProvider])
+  @@index([createdAt])
+  @@index([companyId, aiProvider, createdAt])
 }

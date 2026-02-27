@@ -1,7 +1,7 @@
 'use client'
 
-import { ReactNode } from 'react'
-import { motion } from 'framer-motion'
+import { ReactNode, useState } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
 import { TrendingUp, TrendingDown, Minus, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -29,6 +29,8 @@ export function KpiCard({
   tooltip,
   className,
 }: KpiCardProps) {
+  const [showTip, setShowTip] = useState(false)
+
   const trendColor =
     trend === 'up'
       ? 'text-emerald-600 bg-emerald-50'
@@ -45,7 +47,7 @@ export function KpiCard({
       viewport={{ once: true }}
       transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
       className={cn(
-        'relative overflow-hidden rounded-2xl bg-white/60 backdrop-blur-xl border border-white/40 shadow-lg shadow-slate-200/50 p-5',
+        'relative rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:shadow-md transition-shadow p-5',
         className
       )}
     >
@@ -54,12 +56,30 @@ export function KpiCard({
           {icon && <span className="text-slate-400">{icon}</span>}
           {label}
           {tooltip && (
-            <div className="group/tip relative ml-0.5">
-              <Info className="w-3 h-3 text-slate-300 cursor-help" />
-              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 p-2.5 rounded-lg bg-slate-900 text-white text-[11px] leading-relaxed opacity-0 invisible group-hover/tip:opacity-100 group-hover/tip:visible transition-all duration-150 pointer-events-none z-50 shadow-lg">
-                {tooltip}
-                <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 w-2 h-2 bg-slate-900 rotate-45" />
-              </div>
+            <div className="relative">
+              <button
+                type="button"
+                className="p-0.5 rounded-full hover:bg-slate-100 transition-colors"
+                onMouseEnter={() => setShowTip(true)}
+                onMouseLeave={() => setShowTip(false)}
+                onClick={() => setShowTip(!showTip)}
+              >
+                <Info className="w-3.5 h-3.5 text-slate-400 hover:text-slate-600" />
+              </button>
+              <AnimatePresence>
+                {showTip && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.15 }}
+                    className="absolute top-full left-1/2 -translate-x-1/2 mt-2 w-64 p-3 rounded-xl bg-slate-900 text-white text-xs leading-relaxed z-[100] shadow-xl"
+                  >
+                    {tooltip}
+                    <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 bg-slate-900 rotate-45" />
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           )}
         </div>
@@ -73,9 +93,9 @@ export function KpiCard({
 
       <div className="flex items-end justify-between">
         <div>
-          <p className="text-2xl font-bold tracking-tight text-slate-900">{value}</p>
+          <p className="text-3xl font-extrabold tracking-tight text-slate-900">{value}</p>
           {trendLabel && (
-            <p className="text-[11px] text-slate-400 mt-1">{trendLabel}</p>
+            <p className="text-xs text-slate-400 mt-1.5">{trendLabel}</p>
           )}
         </div>
         {sparkline && <div className="w-24 h-10">{sparkline}</div>}
