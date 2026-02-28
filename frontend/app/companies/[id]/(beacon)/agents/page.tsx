@@ -830,6 +830,64 @@ function AgentOutputView({ output, template }: { output: any; template: AgentTem
         </div>
       )}
 
+      {/* Blog Content */}
+      {output.blog && (
+        <div className="mb-4">
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">✍️ Generated Blog Post</p>
+            <button
+              onClick={() => { navigator.clipboard.writeText(output.blog); }}
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-700 px-2 py-1 rounded-lg hover:bg-indigo-50 transition-all"
+            >
+              📋 Copy to Clipboard
+            </button>
+          </div>
+          {output.scores && (
+            <div className="grid grid-cols-4 gap-2 mb-3">
+              {[
+                { label: 'SEO', value: output.scores.seoScore, color: 'text-blue-600' },
+                { label: 'AEO', value: output.scores.aeoScore, color: 'text-purple-600' },
+                { label: 'Readability', value: output.scores.readabilityScore, color: 'text-emerald-600' },
+                { label: 'Citability', value: output.scores.citabilityScore, color: 'text-amber-600' },
+              ].map(s => (
+                <div key={s.label} className="p-2 rounded-lg bg-slate-50 border border-slate-100 text-center">
+                  <p className="text-xs text-slate-400">{s.label}</p>
+                  <p className={cn('text-lg font-bold', s.color)}>{s.value || 0}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {output.scores?.improvements?.length > 0 && (
+            <div className="mb-3 p-2.5 rounded-lg bg-amber-50 border border-amber-200">
+              <p className="text-xs font-semibold text-amber-700 mb-1">Improvements</p>
+              {output.scores.improvements.slice(0, 3).map((imp: string, i: number) => (
+                <p key={i} className="text-xs text-amber-600">• {imp}</p>
+              ))}
+            </div>
+          )}
+          <div className="p-4 rounded-xl bg-white border border-slate-200 max-h-[400px] overflow-y-auto">
+            <div className="prose prose-sm max-w-none text-slate-700 text-xs leading-relaxed whitespace-pre-wrap">
+              {output.blog}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Topic Selection */}
+      {output.topic?.title && !output.blog && (
+        <div className="mb-4 p-3 rounded-xl bg-pink-50 border border-pink-200">
+          <p className="text-sm font-bold text-pink-900">{output.topic.title}</p>
+          {output.topic.reason && <p className="text-xs text-pink-600 mt-1">{output.topic.reason}</p>}
+          {output.topic.targetKeywords?.length > 0 && (
+            <div className="flex flex-wrap gap-1 mt-2">
+              {output.topic.targetKeywords.map((kw: string, i: number) => (
+                <span key={i} className="px-2 py-0.5 rounded-full bg-pink-100 text-pink-700 text-xs">{kw}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* AI Analysis */}
       {output.analysis && (
         <div className="mb-4">

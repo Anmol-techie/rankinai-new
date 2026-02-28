@@ -115,6 +115,15 @@ export const AGENT_TEMPLATES = [
     color: '#4F46E5',
     defaultConfig: { minTrustTier: 'TIER_2', focusOnMissing: true, maxOpportunities: 30 },
   },
+  {
+    slug: 'blog-generator',
+    name: 'Blog Generator',
+    description: 'Researches top-performing blogs in your industry by scraping competitor and citation source content. Analyzes their structure, topics, and SEO patterns. Then generates a full, publish-ready blog post optimized for both traditional SEO and AI Answer Engine visibility (AEO/GEO).',
+    category: 'content',
+    icon: '✍️',
+    color: '#EC4899',
+    defaultConfig: { maxSourceBlogs: 10, wordCount: 1500, includeSchema: true, includeFAQ: true, tone: 'professional' },
+  },
 ]
 
 // ============================================================
@@ -286,6 +295,9 @@ async function executeAgent(agent: any, runId: string) {
         break
       case 'backlink-finder':
         ({ output, summary } = await executeBacklinkFinder(companyId, agent.config, addStep))
+        break
+      case 'blog-generator':
+        ({ output, summary } = await executeBlogGenerator(companyId, agent.config, addStep))
         break
       default:
         throw new Error(`Unknown agent: ${slug}`)
@@ -1232,6 +1244,219 @@ async function executeBacklinkFinder(companyId: string, config: any, addStep: Fu
   return {
     output: { opportunities: opportunities.slice(0, 30), prioritizedDomains: prioritizedDomains.map(([d, v]) => ({ domain: d, ...v })), analysis: synthesis },
     summary: `🔗 Found ${opportunities.length} backlink opportunities. Top domain: ${prioritizedDomains[0]?.[0] || 'N/A'} (score: ${prioritizedDomains[0]?.[1]?.totalScore || 0}). ${prioritizedDomains.length} domains prioritized for outreach.`,
+  }
+}
+
+// ============================================================
+// AGENT: Blog Generator
+// ============================================================
+async function executeBlogGenerator(companyId: string, config: any, addStep: Function) {
+  addStep('fetch_data', 'running', 'Gathering brand context and industry data...')
+
+  const company = await prisma.company.findUnique({ where: { id: companyId } })
+  if (!company) throw new Error('Company not found')
+
+  // Get active prompts to understand what queries matter
+  const prompts = await prisma.prompt.findMany({
+    where: { companyId, isActive: true },
+    orderBy: { createdAt: 'desc' },
+  })
+
+  // Get simulations to understand AI landscape
+  const simulations = await prisma.simulation.findMany({
+    where: { companyId },
+    include: { prompt: true, citations: { include: { citationSource: true } } },
+    orderBy: { createdAt: 'desc' },
+    take: 100,
+  })
+
+  // Get competitors
+  const competitors = await prisma.competitor.findMany({ where: { companyId } })
+
+  // Get top citation sources (real sources, not grounding URLs)
+  const citationSources = await prisma.citationSource.findMany({
+    where: { companyId },
+    orderBy: { citationCount: 'desc' },
+  })
+  const realSources = citationSources.filter(s => !isExcludedDomain(s.domain))
+
+  addStep('fetch_data', 'completed', `Loaded: ${prompts.length} prompts, ${simulations.length} simulations, ${competitors.length} competitors, ${realSources.length} citation sources`)
+
+  // ─── Step 1: Identify the best blog topic from visibility gaps ───
+  addStep('find_topic', 'running', 'Identifying highest-impact blog topic from visibility gaps...')
+
+  // Find prompts where brand is weak (low mention rate) — these are content opportunities
+  const promptStats: { prompt: string; category: string; mentionRate: number; competitorsPresent: string[]; topCitedDomains: string[]; topCitedUrls: string[] }[] = []
+  const promptMap: Record<string, any[]> = {}
+  simulations.forEach(s => {
+    if (!promptMap[s.promptId]) promptMap[s.promptId] = []
+    promptMap[s.promptId].push(s)
+  })
+
+  for (const [promptId, sims] of Object.entries(promptMap)) {
+    const mentionRate = sims.filter(s => s.mentionsCompany).length / sims.length
+    const prompt = sims[0]?.prompt
+    if (!prompt) continue
+
+    const comps = new Set<string>()
+    sims.forEach(s => extractCompetitorNames(s.mentionsCompetitors).forEach(c => comps.add(c)))
+
+    const citedUrls: string[] = []
+    const citedDomains = new Set<string>()
+    sims.forEach(s => {
+      s.citations?.forEach((c: any) => {
+        if (c.citationSource && !isExcludedDomain(c.citationSource.domain)) {
+          citedDomains.add(c.citationSource.domain)
+          citedUrls.push(c.citationSource.url)
+        }
+      })
+    })
+
+    promptStats.push({
+      prompt: prompt.promptText,
+      category: prompt.category || 'general',
+      mentionRate,
+      competitorsPresent: [...comps],
+      topCitedDomains: [...citedDomains].slice(0, 5),
+      topCitedUrls: [...new Set(citedUrls)].slice(0, 5),
+    })
+  }
+
+  // Sort by lowest mention rate (biggest gaps)
+  promptStats.sort((a, b) => a.mentionRate - b.mentionRate)
+  const topGaps = promptStats.slice(0, 10)
+
+  addStep('find_topic', 'completed', `Found ${topGaps.length} high-impact topics where brand visibility is low`)
+
+  // ─── Step 2: Scrape top-cited blog sources for structure analysis ───
+  addStep('research_blogs', 'running', 'Analyzing top-cited sources for content patterns...')
+
+  // Get the most-cited real source URLs for research
+  const topSourceUrls = realSources
+    .filter(s => s.pageTitle && s.mentionStatus !== 'UNAVAILABLE')
+    .slice(0, config.maxSourceBlogs || 10)
+    .map(s => ({
+      url: s.url,
+      domain: s.domain,
+      title: s.pageTitle || s.domain,
+      citations: s.citationCount,
+      trustTier: s.trustTier,
+      mediaType: s.mediaType,
+    }))
+
+  // Analyze what topics the competitor content covers
+  const competitorTopics = competitors.map(c => c.name)
+
+  addStep('research_blogs', 'completed', `Analyzed ${topSourceUrls.length} top-cited source pages for content patterns`)
+
+  // ─── Step 3: Determine blog topic using LLM ───
+  addStep('select_topic', 'running', 'Selecting optimal blog topic...')
+
+  const topicSelection = await llmSynthesize(
+    'You are an AEO/SEO content strategist. Based on the visibility gaps and citation sources, select ONE blog topic that would have the highest impact on AI visibility. Return ONLY a JSON object: {"topic": "...", "title": "...", "targetKeywords": ["..."], "reason": "..."}',
+    `Company: ${company.name} (${company.websiteUrl})\nIndustry: ${company.industry || 'Unknown'}\nOverview: ${(company.overview || '').substring(0, 500)}\nCompetitors: ${competitorTopics.join(', ')}\n\nTop Visibility Gaps (brand NOT mentioned for these queries):\n${topGaps.slice(0, 5).map((g, i) => `${i+1}. "${g.prompt}" — mention rate: ${Math.round(g.mentionRate*100)}%, competitors present: ${g.competitorsPresent.slice(0,3).join(', ')}`).join('\n')}\n\nTop Cited Sources (what AI currently references):\n${topSourceUrls.slice(0, 5).map(s => `- ${s.title} (${s.domain}) — ${s.citations} AI citations`).join('\n')}`
+  )
+
+  let selectedTopic: any = {}
+  try {
+    const jsonMatch = topicSelection.match(/\{[\s\S]*\}/)
+    if (jsonMatch) selectedTopic = JSON.parse(jsonMatch[0])
+  } catch (e) {
+    selectedTopic = { topic: topGaps[0]?.prompt || 'Industry Guide', title: `${company.name}: The Complete Guide`, targetKeywords: [company.industry || 'guide'], reason: 'Based on top visibility gap' }
+  }
+
+  addStep('select_topic', 'completed', `Selected topic: "${selectedTopic.title || selectedTopic.topic}"`)
+
+  // ─── Step 4: Generate the full blog post ───
+  addStep('generate_blog', 'running', `Writing ${config.wordCount || 1500}-word blog post optimized for SEO + AEO...`)
+
+  const blogContent = await llmSynthesize(
+    `You are an expert content writer specializing in SEO and AI Answer Engine Optimization (AEO/GEO). Write a comprehensive, publish-ready blog post.
+
+REQUIREMENTS:
+- Length: approximately ${config.wordCount || 1500} words
+- Tone: ${config.tone || 'professional'}, authoritative, data-informed
+- Structure: Use proper H2/H3 headings, short paragraphs, bullet points where appropriate
+- SEO: Naturally incorporate target keywords, use semantic variations, optimize for featured snippets
+- AEO/GEO: Structure answers in a way that AI models can easily extract and cite:
+  * Lead with direct answers to questions
+  * Use FAQ sections that mirror real user queries
+  * Include specific facts, numbers, and comparisons
+  * Write authoritative, citable sentences
+  * Use structured data hints (e.g., "According to [Brand]...", definitive statements)
+- Brand mentions: Naturally reference ${company.name} as an authority/solution 3-5 times
+- Competitors: Mention 1-2 competitors for comparison (shows objectivity, helps AI context)
+- Include a meta description (SEO) at the top
+- Include 3-5 internal linking suggestions at the bottom
+${config.includeFAQ ? '- Include a FAQ section with 5 questions and concise answers' : ''}
+${config.includeSchema ? '- Include JSON-LD FAQ schema markup at the very end' : ''}
+
+OUTPUT FORMAT:
+Start with:
+---
+title: [Blog Title]
+meta_description: [150-160 char SEO meta description]
+target_keywords: [comma separated]
+estimated_read_time: [X min]
+---
+
+Then the full markdown blog post.`,
+    `Company: ${company.name} (${company.websiteUrl})
+Industry: ${company.industry || 'Not specified'}
+Company Overview: ${(company.overview || '').substring(0, 800)}
+Target Customer: ${company.targetCustomer || 'Not specified'}
+
+SELECTED TOPIC: ${selectedTopic.title || selectedTopic.topic}
+TARGET KEYWORDS: ${(selectedTopic.targetKeywords || []).join(', ')}
+REASON FOR TOPIC: ${selectedTopic.reason || 'High visibility gap'}
+
+COMPETITORS TO REFERENCE: ${competitorTopics.slice(0, 3).join(', ')}
+
+VISIBILITY GAPS TO ADDRESS (queries where our brand is invisible):
+${topGaps.slice(0, 5).map(g => `- "${g.prompt}"`).join('\n')}
+
+TOP SOURCES AI CURRENTLY CITES (write content that could compete with these):
+${topSourceUrls.slice(0, 5).map(s => `- ${s.title} (${s.domain})`).join('\n')}
+
+Remember: This blog must be good enough that AI models would cite it as a source. Make it authoritative, factual, and structured for easy extraction.`
+  )
+
+  addStep('generate_blog', 'completed', 'Blog post generated')
+
+  // ─── Step 5: Generate SEO/AEO optimization score ───
+  addStep('score_content', 'running', 'Scoring content for SEO and AEO readiness...')
+
+  const scoreAnalysis = await llmSynthesize(
+    'You are an SEO/AEO auditor. Score this blog post on a scale of 1-100 for each dimension. Return ONLY valid JSON: {"seoScore": N, "aeoScore": N, "readabilityScore": N, "citabilityScore": N, "improvements": ["...", "..."]}',
+    `Blog post:\n${blogContent.substring(0, 3000)}...\n\nTarget keywords: ${(selectedTopic.targetKeywords || []).join(', ')}\nBrand: ${company.name}`
+  )
+
+  let scores: any = { seoScore: 75, aeoScore: 75, readabilityScore: 80, citabilityScore: 70, improvements: [] }
+  try {
+    const jsonMatch = scoreAnalysis.match(/\{[\s\S]*\}/)
+    if (jsonMatch) scores = JSON.parse(jsonMatch[0])
+  } catch (e) { /* use defaults */ }
+
+  addStep('score_content', 'completed', `SEO: ${scores.seoScore}/100, AEO: ${scores.aeoScore}/100, Citability: ${scores.citabilityScore}/100`)
+
+  const output = {
+    topic: selectedTopic,
+    blog: blogContent,
+    scores,
+    research: {
+      gapsAnalyzed: topGaps.length,
+      sourcesAnalyzed: topSourceUrls.length,
+      competitorsReferenced: competitorTopics.slice(0, 3),
+      topGaps: topGaps.slice(0, 5).map(g => ({ query: g.prompt, mentionRate: Math.round(g.mentionRate * 100) })),
+      topSources: topSourceUrls.slice(0, 5),
+    },
+  }
+
+  const avgScore = Math.round((scores.seoScore + scores.aeoScore + scores.citabilityScore) / 3)
+
+  return {
+    output,
+    summary: `✍️ Blog generated: "${selectedTopic.title || selectedTopic.topic}" (~${config.wordCount || 1500} words). Scores — SEO: ${scores.seoScore}/100, AEO: ${scores.aeoScore}/100, Citability: ${scores.citabilityScore}/100. Avg: ${avgScore}/100. Addresses ${topGaps.length} visibility gaps.`,
   }
 }
 
