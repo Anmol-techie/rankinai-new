@@ -103,6 +103,7 @@ model Company {
   notifications         Notification[]
   tokenUsages           TokenUsage[]
   shareLinks            ShareLink[]
+  agents                Agent[]
 }
 
 enum ScheduleFrequency {
@@ -575,4 +576,100 @@ model TokenUsage {
   @@index([aiProvider])
   @@index([createdAt])
   @@index([companyId, aiProvider, createdAt])
+}
+
+// ============ AI AGENTS MODULE ============
+
+model AgentTemplate {
+  id            String   @id @default(uuid())
+  slug          String   @unique
+  name          String
+  description   String   @db.Text
+  category      String   // monitoring, content, research, competitive, optimization
+  icon          String
+  color         String
+  version       String   @default("1.0")
+  defaultConfig Json
+  isSystem      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  agents Agent[]
+}
+
+model Agent {
+  id           String      @id @default(uuid())
+  companyId    String
+  templateId   String
+  name         String
+  status       AgentStatus @default(IDLE)
+  config       Json
+  schedule     Json?
+  lastRunAt    DateTime?
+  nextRunAt    DateTime?
+  totalRuns    Int         @default(0)
+  totalCredits Int         @default(0)
+  isEnabled    Boolean     @default(true)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  company  Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  template AgentTemplate @relation(fields: [templateId], references: [id])
+  runs     AgentRun[]
+
+  @@index([companyId])
+  @@index([templateId])
+  @@index([status])
+}
+
+enum AgentStatus {
+  IDLE
+  RUNNING
+  PAUSED
+  ERROR
+  COMPLETED
+}
+
+model AgentRun {
+  id           String         @id @default(uuid())
+  agentId      String
+  status       AgentRunStatus @default(PENDING)
+  trigger      String         @default("manual")
+  input        Json?
+  output       Json?
+  summary      String?        @db.Text
+  steps        Json?
+  creditsUsed  Int            @default(0)
+  tokensUsed   Int            @default(0)
+  errorMessage String?        @db.Text
+  startedAt    DateTime?
+  completedAt  DateTime?
+  durationMs   Int?
+  createdAt    DateTime       @default(now())
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+enum AgentRunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model KnowledgeBase {
+  id        String   @id @default(uuid())
+  companyId String
+  name      String
+  content   String   @db.Text
+  type      String   @default("brand_guide")
+  metadata  Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([companyId])
 }

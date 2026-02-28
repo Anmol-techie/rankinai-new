@@ -10,6 +10,7 @@ import {
   Users,
   Globe,
   Zap,
+  Bot,
   Settings,
   ChevronLeft,
   ChevronRight,
@@ -33,6 +34,7 @@ const navItems = [
   { key: 'sources', label: 'Sources', href: 'sources', icon: Globe },
   // { key: 'prompts', label: 'Prompts', href: 'prompts', icon: FileText },
   // { key: 'citations', label: 'Citations', href: 'citations', icon: Link2 },
+  { key: 'agents', label: 'AI Agents', href: 'agents', icon: Bot },
   { key: 'actions', label: 'Actions', href: 'actions', icon: Zap },
   { key: 'settings', label: 'Settings', href: 'settings', icon: Settings },
 ]

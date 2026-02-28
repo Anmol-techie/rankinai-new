@@ -20,6 +20,7 @@ import queueRoutes from './routes/queue.routes'
 import exportRoutes from './routes/export.routes'
 import shareRoutes from './routes/share.routes'
 import adminRoutes from './routes/admin.routes'
+import agentRoutes from './routes/agent.routes'
 import schedulerService from './services/scheduler.service'
 import { errorHandler } from './middleware/error.middleware'
 import { generalLimiter, authLimiter, analystLimiter } from './middleware/rate-limit.middleware'
@@ -107,6 +108,7 @@ app.use('/api/queue', queueRoutes)
 app.use('/api/export', exportRoutes)
 app.use('/api/share', shareRoutes)
 app.use('/api/admin', adminRoutes)
+app.use('/api/agents', agentRoutes)
 
 // Sentry error handler (must be before app error handler)
 app.use(sentryErrorHandler())
@@ -116,6 +118,11 @@ app.use(errorHandler)
 
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`)
+
+  // Seed agent templates
+  import('./services/agent.service').then(({ seedAgentTemplates }) => {
+    seedAgentTemplates().catch(err => console.error('[agents] Seed failed:', err.message))
+  })
 
   // Start scheduler (check every minute)
   const schedulerEnabled = process.env.SCHEDULER_ENABLED !== 'false'
